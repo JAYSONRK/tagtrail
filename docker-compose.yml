@@ -1,0 +1,87 @@
+# tagtrail development stack: broker, database, dashboards, a simulated device and the collector.
+#
+#   copy .env.example .env      (then edit it: passwords and token)
+#   docker compose up --build
+#
+# Image tags are pinned by hand. They could not be checked against Docker Hub when this file
+# was written: confirm that they exist and bump to the newest patch releases before relying on them.
+# Ports are bound to 127.0.0.1 on purpose: this development stack is not for the open network.
+
+name: tagtrail
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2.0.18
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:1883:1883"
+    volumes:
+      - ./mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto-data:/mosquitto/data
+
+  influxdb:
+    image: influxdb:2.7
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8086:8086"
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: ${INFLUXDB_USERNAME:?set INFLUXDB_USERNAME in .env}
+      DOCKER_INFLUXDB_INIT_PASSWORD: ${INFLUXDB_PASSWORD:?set INFLUXDB_PASSWORD in .env}
+      DOCKER_INFLUXDB_INIT_ORG: ${INFLUXDB_ORG:-tagtrail}
+      DOCKER_INFLUXDB_INIT_BUCKET: ${INFLUXDB_BUCKET:-telemetry}
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${INFLUXDB_TOKEN:?set INFLUXDB_TOKEN in .env}
+    volumes:
+      - influxdb-data:/var/lib/influxdb2
+      - influxdb-config:/etc/influxdb2
+    healthcheck:
+      test: ["CMD", "influx", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  grafana:
+    image: grafana/grafana-oss:11.2.0
+    restart: unless-stopped
+    depends_on:
+      influxdb:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      # Read by the provisioned data source (grafana/provisioning/datasources/influxdb.yml)
+      INFLUXDB_ORG: ${INFLUXDB_ORG:-tagtrail}
+      INFLUXDB_BUCKET: ${INFLUXDB_BUCKET:-telemetry}
+      INFLUXDB_TOKEN: ${INFLUXDB_TOKEN:?set INFLUXDB_TOKEN in .env}
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+
+  simulator:
+    build: .
+    restart: unless-stopped
+    command: ["python", "-m", "tagtrail.simulator", "--host", "0.0.0.0", "--port", "5020"]
+    expose:
+      - "5020"
+
+  collector:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - mosquitto
+      - simulator
+    environment:
+      TAGTRAIL_MQTT_USERNAME: ${TAGTRAIL_MQTT_USERNAME:-}
+      TAGTRAIL_MQTT_PASSWORD: ${TAGTRAIL_MQTT_PASSWORD:-}
+    volumes:
+      - ./config/tags.compose.yaml:/config/tags.yaml:ro
+
+volumes:
+  mosquitto-data:
+  influxdb-data:
+  influxdb-config:
+  grafana-data:

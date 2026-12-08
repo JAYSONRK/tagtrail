@@ -1,0 +1,80 @@
+# tagtrail site configuration, schema version 1.
+# This example talks to the built-in simulator on this computer:
+#   python -m tagtrail.simulator --port 5020
+#   python -m tagtrail.collector --config config/tags.example.yaml --dry-run
+# Field reference: docs/tag-config.md
+
+config_version: 1
+site_id: demo-site
+
+mqtt:
+  host: localhost
+  port: 1883
+  # Credentials are never stored here. Set TAGTRAIL_MQTT_USERNAME and
+  # TAGTRAIL_MQTT_PASSWORD in the environment (see .env.example).
+
+devices:
+  - id: panel-01
+    protocol: modbus_tcp
+    host: 127.0.0.1
+    port: 5020
+    unit_id: 1
+    poll_interval_s: 5
+    timeout_s: 2
+    retries: 1
+    heartbeat_s: 60 # publish at least this often, even without a change
+    tags:
+      - name: motor_temp
+        address: 0
+        data_type: uint16
+        scale: 0.1
+        unit: degC
+        eng_min: -40
+        eng_max: 150
+        deadband: 0.5
+
+      - name: panel_temp
+        address: 1
+        data_type: int16
+        scale: 0.1
+        unit: degC
+        eng_min: -40
+        eng_max: 120
+        deadband: 0.5
+
+      - name: supply_voltage
+        address: 2
+        data_type: uint16
+        scale: 0.1
+        unit: V
+        eng_min: 0
+        eng_max: 300
+        deadband: 1.0
+
+      - name: power_kw
+        address: 10
+        data_type: float32
+        word_order: big # register 10 holds the high word
+        unit: kW
+        eng_min: 0
+        eng_max: 50
+        deadband: 0.2
+
+      - name: energy_kwh
+        address: 20
+        data_type: uint32
+        word_order: big
+        scale: 0.01
+        unit: kWh
+        eng_min: 0
+        eng_max: 1000000
+        deadband: 0.05
+
+      - name: run_hours
+        address: 30
+        data_type: uint16
+        scale: 0.1
+        unit: h
+        eng_min: 0
+        eng_max: 100000
+        deadband: 0.1

@@ -1,0 +1,26 @@
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Runtime data
+data/
+logs/
+
+# Working notes for AI assistants: not part of the published project
+AI_*.md
+
+# Real site settings and broker users: kept on the Pi only
+/config/tags.yaml
+/deploy/config/tags.yaml
+**/passwd

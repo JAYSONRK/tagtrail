@@ -1,0 +1,172 @@
+# tagtrail
+
+**An open-source data logger for industrial sensors: a small data historian for workshops, small plants and edge devices.**
+
+tagtrail reads values ("tags") from field devices, marks each one with a quality flag and a UTC timestamp, and publishes them over MQTT. It is meant to run for months on a Raspberry Pi or a small industrial PC, and to be honest about what it knows: a failed read is reported as a failed read, never as a zero.
+
+> **Status: pre-alpha (v0.0.1).** The collector and a simulator work and are tested. Storage in InfluxDB, dashboards, alarms and reports are planned and **not built yet**. Read [Status](#status) and [Known limitations](#known-limitations) before relying on anything here.
+
+## Why it exists
+
+Most sensor-logging examples poll a device, write a number to a database, and stop there. Real plants need more: values with units and valid ranges, a clear difference between "the value is zero" and "the device did not answer", no flood of identical readings, and a collector that can never change anything on the machine it watches. tagtrail is built around those points.
+
+## How it works
+
+```
+field device (Modbus)
+      |
+ collector     poll, decode, scale, grade quality, deadband          built
+      |
+ MQTT broker (Mosquitto)                                             in Compose
+      |
+ ingest service -> InfluxDB 2.x -> Grafana dashboards                planned
+      |
+ API, alarms, daily summaries                                        planned
+```
+
+Design rules:
+
+- **Read-only towards devices.** The collector only uses Modbus read functions. It never writes a register or a coil.
+- **Honest values.** Every reading has a quality: `good`, `out_of_range` or `comm_fail`. A failed read has the value `null`.
+- **Report on change, prove you are alive.** A tag is published when it moves more than its deadband, when its quality changes, or when its heartbeat interval passes, so "nothing changed" can be told apart from "the collector is gone".
+- **Everything is testable without hardware.** A built-in Modbus simulator with fault injection runs the tests and the demo.
+- **Config is data.** Tags, scaling, units, ranges and deadbands live in one validated YAML file. Unknown or invalid settings are rejected at start.
+
+## Status
+
+| Piece | State |
+|---|---|
+| Tag configuration (YAML, validated) | built |
+| Modbus TCP collector, quality flags, deadband and heartbeat | built, tested against the simulator |
+| MQTT publishing with retained online/offline status | built, tested against a test broker |
+| Modbus simulator with fault injection | built |
+| Docker Compose stacks (development and Raspberry Pi) | written; the full stack has not been run end to end |
+| Modbus RTU (serial) | written, not tested on hardware |
+| Disk buffer for offline periods (store and forward) | planned |
+| Ingest service and InfluxDB storage | planned |
+| Dashboards, alarms, daily summaries, device registry API | planned |
+| CAN bus | later |
+
+## Quick start
+
+Requires Python 3.10 or newer. This runs the collector against the built-in simulator and prints what it would publish; no broker or database is needed.
+
+```
+python -m venv .venv
+.venv\Scripts\activate          # Windows;  on Linux/macOS: source .venv/bin/activate
+pip install -e ".[dev]"
+
+# terminal 1: a simulated Modbus device on port 5020
+python -m tagtrail.simulator --port 5020
+
+# terminal 2: the collector, in dry-run mode
+python -m tagtrail.collector --config config/tags.example.yaml --dry-run
+```
+
+You will see messages like this (the second one only carries the tags that moved beyond their deadband):
+
+```
+tagtrail/v1/site/demo-site/device/panel-01/telemetry {"v":1,"site":"demo-site","device":"panel-01","ts":"2026-12-08T11:05:50.309Z","readings":[{"tag":"motor_temp","value":55.9,"unit":"degC","quality":"good"},{"tag":"panel_temp","value":38.1,"unit":"degC","quality":"good"},{"tag":"supply_voltage","value":230.7,"unit":"V","quality":"good"},{"tag":"power_kw","value":12.865334,"unit":"kW","quality":"good"},{"tag":"energy_kwh","value":0.0,"unit":"kWh","quality":"good"},{"tag":"run_hours","value":0.0,"unit":"h","quality":"good"}]}
+tagtrail/v1/site/demo-site/device/panel-01/telemetry {"v":1,"site":"demo-site","device":"panel-01","ts":"2026-12-08T11:05:55.315Z","readings":[{"tag":"motor_temp","value":57.9,"unit":"degC","quality":"good"},{"tag":"supply_voltage","value":232.0,"unit":"V","quality":"good"},{"tag":"power_kw","value":13.690033,"unit":"kW","quality":"good"}]}
+```
+
+To see a failure, restart the simulator with a fault window, for example `--fail-after 30 --fail-for 20`. The collector then publishes `comm_fail` readings with a `null` value, and recovers by itself when the device answers again.
+
+### With Docker Compose
+
+```
+copy .env.example .env          # Windows;  on Linux/macOS: cp .env.example .env
+# edit .env and set your own passwords and token
+docker compose up --build
+```
+
+This starts Mosquitto, InfluxDB, Grafana, the simulator and the collector. Watch the messages with:
+
+```
+docker compose exec mosquitto mosquitto_sub -t "tagtrail/#" -v
+```
+
+Grafana is at http://localhost:3000 and InfluxDB at http://localhost:8086 (both bound to this computer only). InfluxDB and Grafana start, but nothing writes to them yet: the ingest service is the next piece.
+
+## Configuration
+
+One YAML file describes the site, the broker and every device with its tags:
+
+```yaml
+config_version: 1
+site_id: demo-site
+mqtt:
+  host: localhost
+  port: 1883
+devices:
+  - id: panel-01
+    protocol: modbus_tcp
+    host: 192.0.2.10
+    port: 502
+    unit_id: 1
+    poll_interval_s: 5
+    heartbeat_s: 60
+    tags:
+      - name: motor_temp
+        address: 0
+        data_type: uint16
+        scale: 0.1
+        unit: degC
+        eng_min: -40
+        eng_max: 150
+        deadband: 0.5
+```
+
+The full reference is in [`docs/tag-config.md`](docs/tag-config.md), and a complete working example is [`config/tags.example.yaml`](config/tags.example.yaml). Passwords are never stored in the file: set `TAGTRAIL_MQTT_USERNAME` and `TAGTRAIL_MQTT_PASSWORD` in the environment.
+
+## Run it on a Raspberry Pi
+
+[`deploy/docker-compose.yml`](deploy/docker-compose.yml) is a production stack with an authenticated broker and nothing exposed to the network by default. You clone the repository on the Pi and start it with Docker Compose by hand; the steps are in [`docs/deployment.md`](docs/deployment.md). This is a draft and has not been tried on a real Pi yet.
+
+## Known limitations
+
+- **No disk buffer yet.** While the MQTT broker is unreachable, messages are dropped and counted. They are not stored and replayed later.
+- **Nothing writes to InfluxDB yet.** No data reaches the database or the dashboards.
+- **No alarms, reports or dashboards yet.**
+- **Modbus RTU (serial) is untested** on real hardware.
+- **The Compose stacks have not been run end to end** by the author. Their syntax and the Python code were checked, and the MQTT publishing was tested against a test broker.
+- Each tag is read with its own request; grouped reads come later.
+- The development MQTT broker has no authentication or TLS. Do not expose it beyond your own computer. The Raspberry Pi stack requires a password but also has no TLS, so keep its port unpublished.
+- The topic, payload and config formats are drafts until `v0.1.0`.
+
+## Roadmap
+
+1. A disk-backed buffer in the collector, with a size limit.
+2. The ingest service and InfluxDB storage behind a small storage interface.
+3. A device registry and health API.
+4. An alarm engine (limits with delay and hysteresis), notifications and daily summaries.
+5. Provisioned Grafana dashboards, a long soak test, and a first tagged release (`v0.1.0`).
+6. CAN bus support.
+
+## Development
+
+```
+pytest
+ruff check .
+ruff format --check .
+```
+
+There is no CI pipeline; run these before you commit.
+
+## Documentation
+
+- [`docs/architecture.md`](docs/architecture.md): the pieces and how data flows.
+- [`docs/tag-config.md`](docs/tag-config.md): the configuration file.
+- [`docs/mqtt-topics.md`](docs/mqtt-topics.md): topics, payloads and quality flags.
+- [`docs/deployment.md`](docs/deployment.md): running the stack on a Raspberry Pi.
+- [`CHANGELOG.md`](CHANGELOG.md): what changed.
+
+## Contributing
+
+Bug reports and ideas are welcome as issues. This is a young project maintained in spare time, so replies may be slow, and the formats are still changing. Please open an issue before starting a large change.
+
+## Licence
+
+Apache License 2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+
+tagtrail runs next to other software as separate containers and does not include their code: Mosquitto (EPL-2.0 / EDL-1.0), InfluxDB 2.x (MIT) and Grafana (AGPL-3.0). Check their licences before redistributing images that contain them.

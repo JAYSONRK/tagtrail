@@ -1,0 +1,76 @@
+# Same tags as tags.example.yaml, but for the Docker Compose stack:
+# the broker and the simulator are reached by their service names.
+# Keep the tag list in sync with tags.example.yaml.
+
+config_version: 1
+site_id: demo-site
+
+mqtt:
+  host: mosquitto
+  port: 1883
+
+devices:
+  - id: panel-01
+    protocol: modbus_tcp
+    host: simulator
+    port: 5020
+    unit_id: 1
+    poll_interval_s: 5
+    timeout_s: 2
+    retries: 1
+    heartbeat_s: 60
+    tags:
+      - name: motor_temp
+        address: 0
+        data_type: uint16
+        scale: 0.1
+        unit: degC
+        eng_min: -40
+        eng_max: 150
+        deadband: 0.5
+
+      - name: panel_temp
+        address: 1
+        data_type: int16
+        scale: 0.1
+        unit: degC
+        eng_min: -40
+        eng_max: 120
+        deadband: 0.5
+
+      - name: supply_voltage
+        address: 2
+        data_type: uint16
+        scale: 0.1
+        unit: V
+        eng_min: 0
+        eng_max: 300
+        deadband: 1.0
+
+      - name: power_kw
+        address: 10
+        data_type: float32
+        word_order: big
+        unit: kW
+        eng_min: 0
+        eng_max: 50
+        deadband: 0.2
+
+      - name: energy_kwh
+        address: 20
+        data_type: uint32
+        word_order: big
+        scale: 0.01
+        unit: kWh
+        eng_min: 0
+        eng_max: 1000000
+        deadband: 0.05
+
+      - name: run_hours
+        address: 30
+        data_type: uint16
+        scale: 0.1
+        unit: h
+        eng_min: 0
+        eng_max: 100000
+        deadband: 0.1
