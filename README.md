@@ -2,7 +2,7 @@
 
 **An open-source data logger for industrial sensors: a small data historian for workshops, small plants and edge devices.**
 
-tagtrail reads values ("tags") from field devices, marks each one with a quality flag and a UTC timestamp, and publishes them over MQTT. It is meant to run for months on a Raspberry Pi or a small industrial PC, and to be honest about what it knows: a failed read is reported as a failed read, never as a zero.
+tagtrail reads values ("tags") from field devices, marks each one with a quality flag and a UTC timestamp, and publishes them over MQTT. It is meant to run for months on a Raspberry Pi, a mini or industrial PC, or a server (any 64-bit Linux, amd64 or arm64), and to be honest about what it knows: a failed read is reported as a failed read, never as a zero.
 
 > **Status: pre-alpha (v0.0.1).** The collector and a simulator work and are tested. Storage in InfluxDB, dashboards, alarms and reports are planned and **not built yet**. Read [Status](#status) and [Known limitations](#known-limitations) before relying on anything here.
 
@@ -39,10 +39,10 @@ Design rules:
 | Tag configuration (YAML, validated) | built |
 | Modbus TCP collector, quality flags, deadband and heartbeat | built, tested against the simulator |
 | MQTT publishing with retained online/offline status | built, tested against a test broker |
+| Disk buffer for offline periods (store and forward) | built, tested against Mosquitto in a sandbox (outage, broker restart, collector killed mid-outage); not yet run on a real host |
 | Modbus simulator with fault injection | built |
-| Docker Compose stacks (development and Raspberry Pi) | written; the full stack has not been run end to end |
+| Docker Compose stacks (development and production on a Linux host) | written; the full stack has not been run end to end |
 | Modbus RTU (serial) | written, not tested on hardware |
-| Disk buffer for offline periods (store and forward) | planned |
 | Ingest service and InfluxDB storage | planned |
 | Dashboards, alarms, daily summaries, device registry API | planned |
 | CAN bus | later |
@@ -119,24 +119,24 @@ devices:
 
 The full reference is in [`docs/tag-config.md`](docs/tag-config.md), and a complete working example is [`config/tags.example.yaml`](config/tags.example.yaml). Passwords are never stored in the file: set `TAGTRAIL_MQTT_USERNAME` and `TAGTRAIL_MQTT_PASSWORD` in the environment.
 
-## Run it on a Raspberry Pi
+## Run it on a Raspberry Pi, mini PC or server
 
-[`deploy/docker-compose.yml`](deploy/docker-compose.yml) is a production stack with an authenticated broker and nothing exposed to the network by default. You clone the repository on the Pi and start it with Docker Compose by hand; the steps are in [`docs/deployment.md`](docs/deployment.md). This is a draft and has not been tried on a real Pi yet.
+[`deploy/docker-compose.yml`](deploy/docker-compose.yml) is a production stack with an authenticated broker and nothing exposed to the network by default. It runs on any 64-bit Linux host (amd64 or arm64; 32-bit is not supported). You clone the repository on the host and start it with Docker Compose by hand; the steps are in [`docs/deployment.md`](docs/deployment.md). This is a draft and has not been tried on a real host yet.
 
 ## Known limitations
 
-- **No disk buffer yet.** While the MQTT broker is unreachable, messages are dropped and counted. They are not stored and replayed later.
+- **Disk buffer limits.** While the broker is unreachable, messages wait on disk and are sent in order when it returns. The buffer is bounded (default 200,000 readings and 50,000 events): when it is full, the oldest readings are dropped and counted, and new events are refused and counted. Delivery is at-least-once, so a message can arrive twice after a crash; the planned ingest service removes duplicates. Not yet measured on a Raspberry Pi (SD-card wear, speed, power loss).
 - **Nothing writes to InfluxDB yet.** No data reaches the database or the dashboards.
 - **No alarms, reports or dashboards yet.**
 - **Modbus RTU (serial) is untested** on real hardware.
 - **The Compose stacks have not been run end to end** by the author. Their syntax and the Python code were checked, and the MQTT publishing was tested against a test broker.
 - Each tag is read with its own request; grouped reads come later.
-- The development MQTT broker has no authentication or TLS. Do not expose it beyond your own computer. The Raspberry Pi stack requires a password but also has no TLS, so keep its port unpublished.
+- The development MQTT broker has no authentication or TLS. Do not expose it beyond your own computer. The production stack requires a password but also has no TLS, so keep its port unpublished.
 - The topic, payload and config formats are drafts until `v0.1.0`.
 
 ## Roadmap
 
-1. A disk-backed buffer in the collector, with a size limit.
+1. ~~A disk-backed buffer in the collector, with a size limit.~~ Built.
 2. The ingest service and InfluxDB storage behind a small storage interface.
 3. A device registry and health API.
 4. An alarm engine (limits with delay and hysteresis), notifications and daily summaries.
@@ -158,7 +158,7 @@ There is no CI pipeline; run these before you commit.
 - [`docs/architecture.md`](docs/architecture.md): the pieces and how data flows.
 - [`docs/tag-config.md`](docs/tag-config.md): the configuration file.
 - [`docs/mqtt-topics.md`](docs/mqtt-topics.md): topics, payloads and quality flags.
-- [`docs/deployment.md`](docs/deployment.md): running the stack on a Raspberry Pi.
+- [`docs/deployment.md`](docs/deployment.md): running the stack on a Linux host (Raspberry Pi, mini PC or server).
 - [`CHANGELOG.md`](CHANGELOG.md): what changed.
 
 ## Contributing

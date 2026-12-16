@@ -2,6 +2,7 @@
 
 from tagtrail.config.loader import ConfigError, load_site_config
 from tagtrail.config.models import (
+    BufferConfig,
     DataType,
     DeviceConfig,
     MqttConfig,
@@ -12,6 +13,7 @@ from tagtrail.config.models import (
 )
 
 __all__ = [
+    "BufferConfig",
     "ConfigError",
     "DataType",
     "DeviceConfig",

@@ -101,10 +101,21 @@ class MqttConfig(_Strict):
     client_id: str | None = None
 
 
+class BufferConfig(_Strict):
+    """Disk buffer (store-and-forward) between the collector and the broker."""
+
+    enabled: bool = True
+    path: str = Field("data/buffer.sqlite3", min_length=1)
+    max_readings: int = Field(200_000, ge=1)
+    max_events: int = Field(50_000, ge=1)
+    status_interval_s: float = Field(30.0, gt=0)
+
+
 class SiteConfig(_Strict):
     config_version: Literal[1]
     site_id: str = Field(pattern=NAME_PATTERN)
     mqtt: MqttConfig = Field(default_factory=MqttConfig)
+    buffer: BufferConfig = Field(default_factory=BufferConfig)
     devices: list[DeviceConfig] = Field(min_length=1)
 
     @model_validator(mode="after")

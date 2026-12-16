@@ -6,7 +6,7 @@ tagtrail is a small data historian. This page describes what exists today and wh
 field device (Modbus)
       |
  collector      poll, decode, scale, grade quality, deadband        (built)
-      |         disk buffer for offline periods                     (planned)
+      |         disk buffer for offline periods                     (built)
       v
  MQTT broker (Mosquitto)                                            (in Compose)
       |
@@ -28,13 +28,21 @@ field device (Modbus)
 - If a publish is refused, those tags are published again on the next poll.
 - Timestamps are UTC, taken when the poll starts.
 
+## Disk buffer (built)
+
+- `tagtrail.buffer` is a small, standalone package (standard library only, imports nothing else from tagtrail): a bounded FIFO queue in a SQLite file. Interface: add a message, read the oldest, confirm one delivered.
+- In the collector, `BufferedSink` (`collector/buffered_sink.py`) sits in front of the MQTT sink. A publish only writes to disk; a background task sends the oldest messages first and deletes each one only after the broker acknowledged it (QoS 1). Delivery is at-least-once.
+- Readings and events have separate limits. Readings: when full, the oldest are dropped and counted. Events: when full, new ones are refused and counted, never dropped silently.
+- SQLite runs in WAL mode with `synchronous=FULL` (a stored message survives a power cut) and an exclusive lock, so a second collector cannot open the same file.
+- Counters are published on the retained `.../collector/buffer` topic (see `docs/mqtt-topics.md`).
+
 ## Simulator (built)
 
 `python -m tagtrail.simulator` runs a read-only Modbus TCP device with a fixed register map and fault injection (failure window, delays). The tests and the Compose stack use it, so no hardware is needed.
 
 ## Planned pieces and the order they will be built
 
-1. Disk-backed buffer in the collector (store-and-forward), with a size limit.
+1. ~~Disk-backed buffer in the collector (store-and-forward), with a size limit.~~ Built.
 2. Ingest service and InfluxDB storage behind a small storage interface.
 3. Device registry and health API.
 4. Alarm engine (limits with delay and hysteresis), notifications, daily summaries.

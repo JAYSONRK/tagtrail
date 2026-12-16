@@ -1,15 +1,15 @@
-# tagtrail PRODUCTION stack for a Raspberry Pi (Docker Compose).
+# tagtrail PRODUCTION stack for a 64-bit Linux host, amd64 or arm64: Raspberry Pi, mini PC or server (Docker Compose).
 #
-# Run by hand on the Pi from a clone of the repository, inside the deploy/ folder (see docs/deployment.md):
+# Run by hand on the host from a clone of the repository, inside the deploy/ folder (see docs/deployment.md):
 #   docker compose up -d --build
-# There is no deployment pipeline: nothing is deployed automatically. The collector image is built on the Pi itself.
-# Three files live only on the Pi, are git-ignored, and must exist in deploy/ before the first start:
+# There is no deployment pipeline: nothing is deployed automatically. The collector image is built on the host itself.
+# Three files live only on the host, are git-ignored, and must exist in deploy/ before the first start:
 #   .env                 passwords and token
 #   config/tags.yaml     the real site config (device addresses, tags)
 #   mosquitto/passwd     MQTT users (created with mosquitto_passwd)
 #
 # Image tags are pinned by hand and were not checked against Docker Hub when this file was written.
-# Nothing is published on the network by default: only Grafana, bound to GRAFANA_BIND (default: this Pi only).
+# Nothing is published on the network by default: only Grafana, bound to GRAFANA_BIND (default: this host only).
 
 name: tagtrail-prod
 
@@ -83,7 +83,7 @@ services:
       - grafana-data:/var/lib/grafana
 
   collector:
-    # Built on the Pi from the repository root. To roll back: `git checkout <older commit>` and
+    # Built on the host from the repository root. To roll back: `git checkout <older commit>` and
     # run `docker compose up -d --build` again.
     build:
       context: ..
@@ -100,6 +100,7 @@ services:
       TAGTRAIL_MQTT_PASSWORD: ${TAGTRAIL_MQTT_PASSWORD:?set TAGTRAIL_MQTT_PASSWORD in .env}
     volumes:
       - ./config/tags.yaml:/config/tags.yaml:ro
+      - collector-data:/app/data # disk buffer: the only place the collector writes
     read_only: true
     tmpfs:
       - /tmp
@@ -108,7 +109,7 @@ services:
     security_opt:
       - no-new-privileges:true
     # Modbus RTU over a USB-RS485 adapter: uncomment, and set DIALOUT_GID in .env to the group id of
-    # "dialout" on the Pi (`getent group dialout`). The adapter is opened read-only by the collector
+    # "dialout" on the host (`getent group dialout`). The adapter is opened read-only by the collector
     # in the sense that it only sends read requests; there is no write function.
     # devices:
     #   - /dev/ttyUSB0:/dev/ttyUSB0
@@ -116,6 +117,7 @@ services:
     #   - "${DIALOUT_GID:-20}"
 
 volumes:
+  collector-data:
   mosquitto-data:
   influxdb-data:
   influxdb-config:

@@ -13,6 +13,12 @@ mqtt:
   # Credentials are never stored here. Set TAGTRAIL_MQTT_USERNAME and
   # TAGTRAIL_MQTT_PASSWORD in the environment (see .env.example).
 
+# Disk buffer (optional; these are the defaults). Messages wait here while the broker is down.
+# buffer:
+#   path: data/buffer.sqlite3
+#   max_readings: 200000
+#   max_events: 50000
+
 devices:
   - id: panel-01
     protocol: modbus_tcp

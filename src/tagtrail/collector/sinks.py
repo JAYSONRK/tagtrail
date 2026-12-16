@@ -60,9 +60,10 @@ class MemorySink:
 class MqttSink:
     """Publishes to an MQTT broker and reconnects with a fixed retry interval.
 
-    LIMITATION (v0.0.1): there is no disk buffer yet. While the broker is unreachable,
-    messages are dropped and counted in `dropped`; the collector republishes each tag
-    on its next poll so values are not stale for long, but the history in between is lost.
+    On its own it has no disk buffer: while the broker is unreachable, messages are dropped
+    and counted in `dropped`. The collector normally wraps it in `BufferedSink`
+    (collector/buffered_sink.py), which keeps messages on disk and retries them; then pass
+    `buffered=True` so a refused publish is logged as deferred rather than dropped.
     """
 
     def __init__(
@@ -73,12 +74,14 @@ class MqttSink:
         username: str | None = None,
         password: str | None = None,
         retry_interval_s: float = 5.0,
+        buffered: bool = False,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._config = config
         self._username = username
         self._password = password
         self._retry_interval_s = retry_interval_s
+        self._buffered = buffered
         self._monotonic = monotonic
         self._status_topic = status_topic(config.topic_prefix, site_id)
         self._client: aiomqtt.Client | None = None
@@ -100,12 +103,19 @@ class MqttSink:
         await self._close(client)
 
     async def publish(self, topic: str, payload: str) -> bool:
+        return await self._send(topic, payload, retain=False)
+
+    async def publish_retained(self, topic: str, payload: str) -> bool:
+        """Like `publish`, but the broker keeps the last message for new subscribers."""
+        return await self._send(topic, payload, retain=True)
+
+    async def _send(self, topic: str, payload: str, *, retain: bool) -> bool:
         if self._client is None and not await self._connect():
             self._count_drop("broker unreachable")
             return False
         assert self._client is not None
         try:
-            await self._client.publish(topic, payload, qos=1)
+            await self._client.publish(topic, payload, qos=1, retain=retain)
         except (aiomqtt.MqttError, OSError) as exc:
             client, self._client = self._client, None
             self._next_attempt = self._monotonic() + self._retry_interval_s
@@ -144,11 +154,20 @@ class MqttSink:
             return False
         self._client = client
         if self._outage_logged:
-            log.info("mqtt_connected dropped_total=%d", self.dropped)
+            if self._buffered:
+                log.info("mqtt_connected")
+            else:
+                log.info("mqtt_connected dropped_total=%d", self.dropped)
         self._outage_logged = False
         return True
 
     def _count_drop(self, reason: str) -> None:
+        if self._buffered:
+            # Not lost: BufferedSink keeps the message on disk and tries again.
+            if not self._outage_logged:
+                log.warning("mqtt_publish_deferred reason=%s", reason)
+                self._outage_logged = True
+            return
         self.dropped += 1
         if not self._outage_logged:
             log.warning("mqtt_message_dropped reason=%s", reason)

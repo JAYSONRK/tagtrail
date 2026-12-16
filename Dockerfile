@@ -7,7 +7,9 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src ./src
-RUN pip install . && useradd --create-home --uid 10001 tagtrail
+# /app/data holds the disk buffer (store-and-forward queue); mount a volume there.
+RUN pip install . && useradd --create-home --uid 10001 tagtrail \
+    && mkdir -p /app/data && chown tagtrail /app/data
 
 USER tagtrail
 

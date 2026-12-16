@@ -11,6 +11,7 @@ See `config/tags.example.yaml` for a complete example.
 | `config_version` | yes | Must be `1`. |
 | `site_id` | yes | Lower-case letters, digits, `_` and `-`; starts with a letter; up to 64 characters. |
 | `mqtt` | no | Broker settings (below). |
+| `buffer` | no | Disk buffer settings (below). |
 | `devices` | yes | At least one device. Device ids must be unique. |
 
 ## `mqtt`
@@ -23,6 +24,20 @@ See `config/tags.example.yaml` for a complete example.
 | `client_id` | generated | MQTT client id. |
 
 Credentials are never in this file. Set `TAGTRAIL_MQTT_USERNAME` and `TAGTRAIL_MQTT_PASSWORD` in the environment.
+
+## `buffer`
+
+The collector keeps every message on disk until the broker has acknowledged it (store-and-forward). Not used with `--dry-run`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | `false` sends directly to MQTT; messages are then dropped and counted while the broker is down. |
+| `path` | `data/buffer.sqlite3` | Queue file, relative to the working folder. In the Docker image this is `/app/data/buffer.sqlite3` (a volume). Only one collector may use a file at a time. |
+| `max_readings` | `200000` | Most readings kept. When full, the oldest are dropped and counted. Roughly 50 to 100 MB at the default. |
+| `max_events` | `50000` | Most events kept. When full, new events are refused and counted; stored ones are never dropped. |
+| `status_interval_s` | `30` | How often the buffer counters are published. |
+
+If the file cannot be opened (no permission, damaged, or in use by another collector), the collector refuses to start with a clear message.
 
 ## `devices[]`
 

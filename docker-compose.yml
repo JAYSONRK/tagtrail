@@ -79,8 +79,10 @@ services:
       TAGTRAIL_MQTT_PASSWORD: ${TAGTRAIL_MQTT_PASSWORD:-}
     volumes:
       - ./config/tags.compose.yaml:/config/tags.yaml:ro
+      - collector-data:/app/data # disk buffer: survives container restarts
 
 volumes:
+  collector-data:
   mosquitto-data:
   influxdb-data:
   influxdb-config:
