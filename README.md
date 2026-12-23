@@ -39,9 +39,9 @@ Design rules:
 | Tag configuration (YAML, validated) | built |
 | Modbus TCP collector, quality flags, deadband and heartbeat | built, tested against the simulator |
 | MQTT publishing with retained online/offline status | built, tested against a test broker |
-| Disk buffer for offline periods (store and forward) | built, tested against Mosquitto in a sandbox (outage, broker restart, collector killed mid-outage); not yet run on a real host |
+| Disk buffer for offline periods (store and forward) | built, tested against Mosquitto in a sandbox (outage, broker restart, collector killed mid-outage); on a Raspberry Pi 5 it drained with nothing dropped after the broker was unreachable at first |
 | Modbus simulator with fault injection | built |
-| Docker Compose stacks (development and production on a Linux host) | written; the full stack has not been run end to end |
+| Docker Compose stacks (development and production on a Linux host) | production stack run on a Raspberry Pi 5 (arm64) with the simulator, telemetry arrived with quality `good`; real device and long run not yet proven; development stack not run end to end |
 | Modbus RTU (serial) | written, not tested on hardware |
 | Ingest service and InfluxDB storage | planned |
 | Dashboards, alarms, daily summaries, device registry API | planned |
@@ -121,7 +121,7 @@ The full reference is in [`docs/tag-config.md`](docs/tag-config.md), and a compl
 
 ## Run it on a Raspberry Pi, mini PC or server
 
-[`deploy/docker-compose.yml`](deploy/docker-compose.yml) is a production stack with an authenticated broker and nothing exposed to the network by default. It runs on any 64-bit Linux host (amd64 or arm64; 32-bit is not supported). You clone the repository on the host and start it with Docker Compose by hand; the steps are in [`docs/deployment.md`](docs/deployment.md). This is a draft and has not been tried on a real host yet.
+[`deploy/docker-compose.yml`](deploy/docker-compose.yml) is a production stack with an authenticated broker and nothing exposed to the network by default. It runs on any 64-bit Linux host (amd64 or arm64; 32-bit is not supported). You clone the repository on the host and start it with Docker Compose by hand; the steps are in [`docs/deployment.md`](docs/deployment.md). This is a draft: it has been run on one Raspberry Pi 5 with the simulator, but not yet with a real Modbus device or for a long time.
 
 ## Known limitations
 
@@ -129,7 +129,7 @@ The full reference is in [`docs/tag-config.md`](docs/tag-config.md), and a compl
 - **Nothing writes to InfluxDB yet.** No data reaches the database or the dashboards.
 - **No alarms, reports or dashboards yet.**
 - **Modbus RTU (serial) is untested** on real hardware.
-- **The Compose stacks have not been run end to end** by the author. Their syntax and the Python code were checked, and the MQTT publishing was tested against a test broker.
+- **The Compose stacks have had little testing.** The production stack was run on one Raspberry Pi 5 with the simulator, up to the MQTT broker; a real Modbus device and a long run are not proven. The development stack has only had its syntax checked.
 - Each tag is read with its own request; grouped reads come later.
 - The development MQTT broker has no authentication or TLS. Do not expose it beyond your own computer. The production stack requires a password but also has no TLS, so keep its port unpublished.
 - The topic, payload and config formats are drafts until `v0.1.0`.

@@ -1,8 +1,16 @@
 # Deployment on a Linux host (Raspberry Pi, mini PC or server)
 
-Status: draft, **not yet tried on a real host**. The Compose files are validated (`docker compose config`) and
-the collector image was built on amd64 in a test sandbox, but it has not been built on arm64 and the stack has not
-been started on a real machine.
+Status: draft, **telemetry proven on one real host with the simulator, not yet with a real device**. On 2026-12-23 the
+stack was run on a Raspberry Pi 5 (arm64, Debian 12, Docker 28.3.2, Compose 2.38.2):
+
+- Worked: the collector image built on the Pi, the stack came up, the collector logged in to the broker and reported
+  `online`. Messages buffered on disk while the broker could not be reached at first were sent afterwards, with 0
+  dropped and 0 refused.
+- Worked with the built-in simulator as the Modbus device: telemetry arrived with quality `good`, the deadband kept
+  unchanged tags out of the messages, and the buffer showed 0 queued, 0 dropped and 0 refused.
+- Not proven: readings from a real Modbus device, and a long run.
+
+On amd64 only the image build was tested, in a sandbox; the full stack has not been started there.
 
 ## Supported hosts
 
@@ -47,14 +55,35 @@ git clone https://github.com/<your-account>/tagtrail.git
 cd tagtrail/deploy
 mkdir -p config
 cp .env.example .env                       # then edit .env: passwords and token
-cp ../config/tags.example.yaml config/tags.yaml   # then edit it for your devices
-docker run --rm -it -v "$PWD/mosquitto:/work" eclipse-mosquitto:2.0.18 \
-  mosquitto_passwd -c /work/passwd tagtrail
+cp ../config/tags.example.yaml config/tags.yaml   # then edit it: broker host (below) and your devices
 ```
 
-The user name and password for `mosquitto_passwd` must be the same as `TAGTRAIL_MQTT_USERNAME` and
-`TAGTRAIL_MQTT_PASSWORD` in `.env`. If the broker log complains about the permissions of `mosquitto/passwd`,
-change the owner of the file to the broker user (`sudo chown 1883:1883 mosquitto/passwd`). This was not tried.
+In `config/tags.yaml`, change the broker host from `localhost` to `mosquitto`:
+
+```yaml
+mqtt:
+  host: mosquitto
+  port: 1883
+```
+
+Inside Compose, `localhost` means the collector's own container, not the host and not the broker. Containers of the
+same stack reach each other by service name, and the broker's service is called `mosquitto`. If you forget this, the
+collector log shows `mqtt_unreachable host=localhost`.
+
+Create the MQTT user, then give the file to the broker:
+
+```
+docker run --rm -it -v "$PWD/mosquitto:/work" eclipse-mosquitto:2.0.18 \
+  mosquitto_passwd -c /work/passwd tagtrail
+sudo chown 1883:1883 mosquitto/passwd
+```
+
+`mosquitto_passwd` asks for the password. Type it there and do not put it on the command line, where it would stay in
+the shell history. The user name (`tagtrail` above) and the password must be the same as `TAGTRAIL_MQTT_USERNAME` and
+`TAGTRAIL_MQTT_PASSWORD` in `.env`.
+
+The `chown` is needed because the file is created owned by root and readable only by its owner (mode 600), while the
+broker runs as user 1883.
 
 Start it:
 
@@ -72,9 +101,84 @@ The first build downloads the base images and installs the packages, which takes
 docker compose exec mosquitto sh -c 'mosquitto_sub -h 127.0.0.1 -u "$MQTT_USER" -P "$MQTT_PASS" -t "tagtrail/#" -v'
 ```
 
-You should see the retained collector status `online` and, once a device answers, telemetry messages. A status of
+You should see the retained collector status `online`, the buffer counters and telemetry messages. A status of
 `online` shows that the image runs, the config is valid and the MQTT login works; it does not show that the
-Modbus devices answer. Look at the readings and their `quality` for that.
+Modbus devices answer. Look at the readings and their `quality` for that: a device that does not answer gives
+`comm_fail` with a `null` value.
+
+Check the disk buffer too. Replace `<site>` with the `site_id` from `config/tags.yaml`:
+
+```
+docker compose exec mosquitto sh -c 'mosquitto_sub -h 127.0.0.1 -u "$MQTT_USER" -P "$MQTT_PASS" -t "tagtrail/v1/site/<site>/collector/buffer" -v'
+```
+
+`queued` should be at or near 0 (messages are leaving the disk), and `dropped` and `refused` should be 0 (nothing was
+lost since the collector started). A `queued` number that keeps growing means messages are not reaching the broker.
+The fields are explained in [`mqtt-topics.md`](mqtt-topics.md). Press Ctrl+C to stop watching.
+
+`mosquitto_sub` is run through `docker compose exec mosquitto` because it is installed inside the broker's container,
+not on the host.
+
+To read the collector's recent log:
+
+```
+docker compose logs --since 1m collector
+```
+
+Use `--since` rather than `--tail`: `--tail` shows the last lines however old they are, so a problem that is already
+fixed can look current. The collector logs changes, not every poll: one line when a device or the broker is lost and
+one when it is back. An empty log therefore means that nothing changed in that time, not that everything works. Judge
+that by the `quality` of the readings and the buffer counters.
+
+## Try it with the simulator
+
+This tests the whole path (Modbus, collector, broker) without hardware. The simulator is part of the collector image.
+
+1. Add this service to `deploy/docker-compose.yml`, under `services:`. It is for testing only:
+
+   ```yaml
+     simulator:
+       build:
+         context: ..
+         dockerfile: Dockerfile
+       image: tagtrail-collector:local
+       restart: unless-stopped
+       command: ["python", "-m", "tagtrail.simulator", "--host", "0.0.0.0", "--port", "5020"]
+   ```
+
+2. In `config/tags.yaml`, keep the example device `panel-01` and its tags, which match the simulator, and change the
+   device `host` from `127.0.0.1` to `simulator`. The reason is the same as for `mosquitto`: inside the collector's
+   container, `127.0.0.1` is that container itself.
+
+   ```yaml
+   devices:
+     - id: panel-01
+       protocol: modbus_tcp
+       host: simulator
+       port: 5020
+   ```
+
+3. Start it. The restart makes the collector read the changed `tags.yaml`, which it only does when it starts:
+
+   ```
+   docker compose up -d --build
+   docker compose restart collector
+   ```
+
+4. Run the first `mosquitto_sub` command from "Check that it works". You should see telemetry from `panel-01` with
+   quality `good`. Not every tag is in every message: a tag is sent when it moves more than its deadband, when its
+   quality changes, or when its heartbeat time (`heartbeat_s`) has passed.
+
+When you are done, remove the `simulator` service from the compose file, set the device `host` and `port` to your real
+device, and run:
+
+```
+docker compose up -d --remove-orphans
+docker compose restart collector
+```
+
+`--remove-orphans` removes the simulator container, which is no longer in the file. It does not delete volumes. Take
+the service out before you run `git pull`, because Git can refuse to update a file that has local changes.
 
 ## Update
 
@@ -98,8 +202,8 @@ Go back to the newest version with `git checkout main`.
 
 ## Known limitations
 
-- Not tried on a real host yet, and not built on arm64 yet. The image tags of Mosquitto, InfluxDB and Grafana were set by hand and not checked
-  against Docker Hub.
+- Run on one real host only (a Raspberry Pi 5, 2026-12-23), with the simulator as the Modbus device. Readings from a
+  real device, a long run and the full stack on amd64 are not proven yet.
 - The broker has a password but **no TLS and no access control list**. That is acceptable only because its port
   is not published. Add TLS before publishing it or connecting a device from another machine.
 - The collector's disk buffer lives in the `collector-data` volume. It is bounded, but it adds steady small writes;
