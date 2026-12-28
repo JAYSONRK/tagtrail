@@ -14,10 +14,17 @@ import pytest
 
 from tagtrail.collector.events import Event
 from tagtrail.collector.logic import Quality, Reading
-from tagtrail.storage import EventRecord, StorageRejected, TelemetryRecord
+from tagtrail.storage import (
+    BufferCounts,
+    BufferRecord,
+    EventRecord,
+    StorageRejected,
+    TelemetryRecord,
+)
 from tagtrail.storage.influx import (
     InfluxError,
     InfluxStorage,
+    buffer_lines,
     event_line,
     event_offset_ns,
     telemetry_lines,
@@ -62,6 +69,16 @@ def test_event_line_escapes_text():
         'data="{\\"note\\":\\"a \\\\\\"b\\\\\\" \\\\\\\\ c\\"}",received_ms=1798452005123i '
         f"{TS_NS + event_offset_ns(e.event.event_id)}"
     )
+
+
+def test_buffer_lines():
+    kinds = {"reading": BufferCounts(3, 2, 1), "event": BufferCounts(0, 0, 4)}
+    assert buffer_lines(BufferRecord("s", TS, RECEIVED, kinds)).splitlines() == [
+        "buffer,site=s,kind=reading queued=3i,dropped=2i,refused=1i,"
+        f"received_ms=1798452005123i {TS_NS}",
+        "buffer,site=s,kind=event queued=0i,dropped=0i,refused=4i,"
+        f"received_ms=1798452005123i {TS_NS}",
+    ]
 
 
 def test_event_offset_is_stable_and_stays_inside_the_millisecond():

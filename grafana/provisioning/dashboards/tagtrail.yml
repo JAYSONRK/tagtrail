@@ -1,0 +1,13 @@
+apiVersion: 1
+
+# The dashboard files next to this one belong to the repository: Grafana loads them at start and
+# again when they change, and does not save edits to them. To change one, use "Save as copy".
+providers:
+  - name: tagtrail
+    folder: tagtrail
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 60
+    options:
+      path: /etc/grafana/provisioning/dashboards

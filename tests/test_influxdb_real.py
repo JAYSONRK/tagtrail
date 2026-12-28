@@ -15,7 +15,13 @@ import pytest
 
 from tagtrail.collector.events import Event
 from tagtrail.collector.logic import Quality, Reading
-from tagtrail.storage import EventRecord, StorageRejected, TelemetryRecord
+from tagtrail.storage import (
+    BufferCounts,
+    BufferRecord,
+    EventRecord,
+    StorageRejected,
+    TelemetryRecord,
+)
 from tagtrail.storage.influx import InfluxError, InfluxStorage
 
 URL = os.environ.get("TAGTRAIL_TEST_INFLUXDB_URL")
@@ -89,3 +95,16 @@ async def test_time_the_database_cannot_hold_is_rejected(site, storage):
     old = Event("d1", "x", datetime(1500, 1, 1, tzinfo=timezone.utc))
     with pytest.raises(StorageRejected):
         await storage.write_event(EventRecord(site, old, NOW))
+
+
+async def test_buffer_report_repeat_overwrites(site, storage):
+    record = BufferRecord(site, NOW, NOW, {"reading": BufferCounts(5, 2, 1)})
+    await storage.write_buffer(record)
+    await storage.write_buffer(record)  # the broker keeps the last report and repeats it
+    (row,) = query(site, "buffer")
+    assert (row["kind"], row["queued"], row["dropped"], row["refused"]) == (
+        "reading",
+        "5",
+        "2",
+        "1",
+    )

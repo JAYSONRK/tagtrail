@@ -1,0 +1,982 @@
+{
+  "uid": "tagtrail-overview",
+  "title": "tagtrail overview",
+  "description": "Latest values, trends, data quality, events and the collector's buffer. Works for any site, device and tag.",
+  "tags": [
+    "tagtrail"
+  ],
+  "schemaVersion": 39,
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "site",
+        "label": "Site",
+        "type": "query",
+        "datasource": {
+          "type": "influxdb",
+          "uid": "tagtrail-influx"
+        },
+        "query": {
+          "query": "import \"influxdata/influxdb/schema\"\n\nschema.tagValues(bucket: v.defaultBucket, tag: \"site\", predicate: (r) => r._measurement == \"reading\" or r._measurement == \"buffer\")",
+          "refId": "site"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": false,
+        "includeAll": false
+      },
+      {
+        "name": "device",
+        "label": "Device",
+        "type": "query",
+        "datasource": {
+          "type": "influxdb",
+          "uid": "tagtrail-influx"
+        },
+        "query": {
+          "query": "import \"influxdata/influxdb/schema\"\n\nschema.tagValues(bucket: v.defaultBucket, tag: \"device\", predicate: (r) => r.site == \"${site}\")",
+          "refId": "device"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "tag",
+        "label": "Tag",
+        "type": "query",
+        "datasource": {
+          "type": "influxdb",
+          "uid": "tagtrail-influx"
+        },
+        "query": {
+          "query": "import \"influxdata/influxdb/schema\"\n\nschema.tagValues(bucket: v.defaultBucket, tag: \"tag\", predicate: (r) => r._measurement == \"reading\" and r.site == \"${site}\" and r.device =~ /^${device:regex}$/)",
+          "refId": "tag"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "stale_after",
+        "label": "Stale after",
+        "type": "custom",
+        "query": "3m,10m,30m,1h,1d",
+        "current": {
+          "text": "3m",
+          "value": "3m",
+          "selected": true
+        },
+        "options": [
+          {
+            "text": "3m",
+            "value": "3m",
+            "selected": true
+          },
+          {
+            "text": "10m",
+            "value": "10m",
+            "selected": false
+          },
+          {
+            "text": "30m",
+            "value": "30m",
+            "selected": false
+          },
+          {
+            "text": "1h",
+            "value": "1h",
+            "selected": false
+          },
+          {
+            "text": "1d",
+            "value": "1d",
+            "selected": false
+          }
+        ],
+        "multi": false,
+        "includeAll": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Tags with a problem",
+      "description": "Tags whose latest reading is not good, or older than \"Stale after\".",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "tagtrail-influx"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "tagtrail-influx"
+          },
+          "query": "from(bucket: v.defaultBucket)\n  // 30 days, not the dashboard range: a tag that went silent long ago must stay visible.\n  |> range(start: -30d)\n  |> filter(fn: (r) => r._measurement == \"reading\" and r._field != \"received_ms\")\n  |> filter(fn: (r) => r.site == \"${site}\" and r.device =~ /^${device:regex}$/ and r.tag =~ /^${tag:regex}$/)\n  |> last()\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group(columns: [\"device\", \"tag\"])\n  |> sort(columns: [\"_time\"])\n  |> last(column: \"quality\")\n  |> map(fn: (r) => ({r with status:\n      if int(v: now()) - int(v: r._time) > int(v: ${stale_after}) then \"stale\" else r.quality}))\n  |> group()\n  |> map(fn: (r) => ({r with _value: if r.status == \"good\" then 0 else 1}))\n  |> sum()\n"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Collector last heard",
+      "description": "Age of the collector's last buffer report (sent every 30 s by default). If it keeps growing, the collector, the broker or the ingest service is down.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "tagtrail-influx"
+      },
+      "gridPos": {
+        "x": 5,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "tagtrail-influx"
+          },
+          "query": "from(bucket: v.defaultBucket)\n  |> range(start: -30d)\n  |> filter(fn: (r) => r._measurement == \"buffer\" and r.site == \"${site}\")\n  |> last()\n  |> group()\n  |> max(column: \"_time\")\n  |> map(fn: (r) => ({_value: (int(v: now()) - int(v: r._time)) / 1000000000}))\n"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 120
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Waiting in the buffer",
+      "description": "Messages on the collector's disk that the broker has not taken yet, at the last report.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "tagtrail-influx"
+      },
+      "gridPos": {
+        "x": 10,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "tagtrail-influx"
+          },
+          "query": "from(bucket: v.defaultBucket)\n  |> range(start: -30d)\n  |> filter(fn: (r) => r._measurement == \"buffer\" and r.site == \"${site}\")\n  |> filter(fn: (r) => r._field == \"queued\")\n  |> last()\n  |> group()\n  |> sum()\n"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 100
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Readings lost",
+      "description": "Readings dropped or refused by the collector's buffer in the selected time range.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "tagtrail-influx"
+      },
+      "gridPos": {
+        "x": 14,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "tagtrail-influx"
+          },
+          "query": "from(bucket: v.defaultBucket)\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"buffer\" and r.site == \"${site}\" and r.kind == \"reading\")\n  |> filter(fn: (r) => r._field == \"dropped\" or r._field == \"refused\")\n  // The counters only grow. increase() also copes with a restart from zero (deleted buffer file).\n  |> increase()\n  |> last()\n  |> group()\n  |> sum()\n"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Events lost",
+      "description": "Events refused by the collector's buffer in the selected time range.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "tagtrail-influx"
+      },
+      "gridPos": {
+        "x": 19,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "tagtrail-influx"
+          },
+          "query": "from(bucket: v.defaultBucket)\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"buffer\" and r.site == \"${site}\" and r.kind == \"event\")\n  |> filter(fn: (r) => r._field == \"dropped\" or r._field == \"refused\")\n  // The counters only grow. increase() also copes with a restart from zero (deleted buffer file).\n  |> increase()\n  |> last()\n  |> group()\n  |> sum()\n"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Latest values",
+      "description": "The newest reading of every tag. \"stale\" means that nothing arrived for longer than \"Stale after\". A tag disappears 30 days after its last reading.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "tagtrail-influx"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 14,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "tagtrail-influx"
+          },
+          "query": "from(bucket: v.defaultBucket)\n  // 30 days, not the dashboard range: a tag that went silent long ago must stay visible.\n  |> range(start: -30d)\n  |> filter(fn: (r) => r._measurement == \"reading\" and r._field != \"received_ms\")\n  |> filter(fn: (r) => r.site == \"${site}\" and r.device =~ /^${device:regex}$/ and r.tag =~ /^${tag:regex}$/)\n  |> last()\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group(columns: [\"device\", \"tag\"])\n  |> sort(columns: [\"_time\"])\n  |> last(column: \"quality\")\n  |> map(fn: (r) => ({r with status:\n      if int(v: now()) - int(v: r._time) > int(v: ${stale_after}) then \"stale\" else r.quality}))\n  |> group()\n  |> keep(columns: [\"_time\", \"device\", \"tag\", \"value\", \"unit\", \"status\"])\n  |> sort(columns: [\"device\", \"tag\"])\n"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "minWidth": 80
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Status"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "good": {
+                        "text": "good",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "out_of_range": {
+                        "text": "out of range",
+                        "color": "orange",
+                        "index": 1
+                      },
+                      "comm_fail": {
+                        "text": "comm fail",
+                        "color": "red",
+                        "index": 2
+                      },
+                      "stale": {
+                        "text": "stale",
+                        "color": "purple",
+                        "index": 3
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Last reading"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeFromNow"
+              },
+              {
+                "id": "custom.width",
+                "value": 160
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "device": 0,
+              "tag": 1,
+              "value": 2,
+              "unit": 3,
+              "status": 4,
+              "_time": 5
+            },
+            "renameByName": {
+              "device": "Device",
+              "tag": "Tag",
+              "value": "Value",
+              "unit": "Unit",
+              "status": "Status",
+              "_time": "Last reading"
+            },
+            "excludeByName": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Events",
+      "description": "The newest 200 events in the selected time range, for example device.reachable and device.unreachable.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "tagtrail-influx"
+      },
+      "gridPos": {
+        "x": 14,
+        "y": 4,
+        "w": 10,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "tagtrail-influx"
+          },
+          "query": "from(bucket: v.defaultBucket)\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"event\" and (r._field == \"event_id\" or r._field == \"data\"))\n  |> filter(fn: (r) => r.site == \"${site}\" and r.device =~ /^${device:regex}$/)\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group()\n  |> sort(columns: [\"_time\"], desc: true)\n  |> limit(n: 200)\n  |> keep(columns: [\"_time\", \"device\", \"type\", \"data\"])\n"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:YYYY-MM-DD HH:mm:ss"
+              },
+              {
+                "id": "custom.width",
+                "value": 160
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Device"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Type"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "device.reachable": {
+                        "text": "device.reachable",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "device.unreachable": {
+                        "text": "device.unreachable",
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 165
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "_time": 0,
+              "device": 1,
+              "type": 2,
+              "data": 3
+            },
+            "renameByName": {
+              "_time": "Time",
+              "device": "Device",
+              "type": "Type",
+              "data": "Data"
+            },
+            "excludeByName": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "state-timeline",
+      "title": "Quality",
+      "description": "The worst quality in each time step. A gap means that nothing arrived.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "tagtrail-influx"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "tagtrail-influx"
+          },
+          "query": "import \"internal/debug\"\n\npoints = from(bucket: v.defaultBucket)\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"reading\" and r._field == \"quality\")\n  |> filter(fn: (r) => r.site == \"${site}\" and r.device =~ /^${device:regex}$/ and r.tag =~ /^${tag:regex}$/)\n  |> map(fn: (r) => ({r with _value:\n      if r._value == \"good\" then 0.0 else if r._value == \"out_of_range\" then 1.0 else 2.0}))\n  // max: the worst quality in each time step wins, so a short failure stays visible.\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false, timeSrc: \"_start\")\n  |> keep(columns: [\"_time\", \"_value\", \"device\", \"tag\"])\n\n// Hold a value while it is fresh, then draw a gap: nobody knows what happened in a pause.\nlimit = int(v: ${stale_after}) + 2 * int(v: v.windowPeriod)\nendOfFresh = (r) => time(v: int(v: r._time) + limit)\npauses = points\n  |> elapsed(unit: 1ns, columnName: \"pause\")\n  |> filter(fn: (r) => r.pause > limit)\n  |> map(fn: (r) => ({r with _time: time(v: int(v: r._time) - r.pause + limit), _value: debug.null(type: \"float\")}))\n  |> drop(columns: [\"pause\"])\nsilentNow = points\n  |> last()\n  |> filter(fn: (r) => int(v: v.timeRangeStop) - int(v: r._time) > limit)\n  |> map(fn: (r) => ({r with _time: endOfFresh(r: r), _value: debug.null(type: \"float\")}))\n\nunion(tables: [points, pauses, silentNow])\n  |> group(columns: [\"device\", \"tag\"])\n  |> sort(columns: [\"_time\"])\n"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.device} / ${__field.labels.tag}",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "good",
+                  "color": "green",
+                  "index": 0
+                },
+                "1": {
+                  "text": "out of range",
+                  "color": "orange",
+                  "index": 1
+                },
+                "2": {
+                  "text": "comm fail",
+                  "color": "red",
+                  "index": 2
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "custom": {
+            "fillOpacity": 75,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "mergeValues": true,
+        "showValue": "never",
+        "alignValue": "left",
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "row",
+      "title": "Trends",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "${tag}",
+      "description": "Values as measured. A gap means that there was no value for longer than \"Stale after\". Over long ranges only the last value of each time step is drawn, so short peaks can be missing: zoom in to see them.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "tagtrail-influx"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "tagtrail-influx"
+          },
+          "query": "import \"internal/debug\"\n\npoints = from(bucket: v.defaultBucket)\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"reading\" and r._field == \"value\")\n  |> filter(fn: (r) => r.site == \"${site}\" and r.device =~ /^${device:regex}$/ and r.tag =~ /^${tag:regex}$/)\n  // last, not mean: every point drawn is a value that was really measured.\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false, timeSrc: \"_start\")\n  |> keep(columns: [\"_time\", \"_value\", \"device\", \"tag\"])\n\n// Hold a value while it is fresh, then draw a gap: nobody knows what happened in a pause.\nlimit = int(v: ${stale_after}) + 2 * int(v: v.windowPeriod)\nendOfFresh = (r) => time(v: int(v: r._time) + limit)\npauses = points\n  |> elapsed(unit: 1ns, columnName: \"pause\")\n  |> filter(fn: (r) => r.pause > limit)\n  |> map(fn: (r) => ({r with _time: time(v: int(v: r._time) - r.pause + limit), _value: debug.null(type: \"float\")}))\n  |> drop(columns: [\"pause\"])\nsilentNow = points\n  |> last()\n  |> filter(fn: (r) => int(v: v.timeRangeStop) - int(v: r._time) > limit)\n  |> map(fn: (r) => ({r with _time: endOfFresh(r: r), _value: debug.null(type: \"float\")}))\n\nunits = from(bucket: v.defaultBucket)\n  |> range(start: -30d)\n  |> filter(fn: (r) => r._measurement == \"reading\" and r._field == \"unit\")\n  |> filter(fn: (r) => r.site == \"${site}\" and r.device =~ /^${device:regex}$/ and r.tag =~ /^${tag:regex}$/)\n  |> last()\n  |> rename(columns: {_value: \"unit\"})\n  |> keep(columns: [\"device\", \"tag\", \"unit\"])\n\njoin(tables: {p: union(tables: [points, pauses, silentNow]), u: units}, on: [\"device\", \"tag\"])\n  |> group(columns: [\"device\", \"unit\"])\n  |> sort(columns: [\"_time\"])\n  |> keep(columns: [\"_time\", \"_value\", \"device\", \"unit\"])\n"
+        }
+      ],
+      "repeat": "tag",
+      "repeatDirection": "h",
+      "maxPerRow": 2,
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.device} [${__field.labels.unit}]",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "min",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "Collector buffer",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Waiting messages",
+      "description": "Reports cannot be sent while the broker is away, so an outage shows as a pause, often followed by a peak.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "tagtrail-influx"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 14,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "tagtrail-influx"
+          },
+          "query": "from(bucket: v.defaultBucket)\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"buffer\" and r.site == \"${site}\" and r._field == \"queued\")\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false, timeSrc: \"_start\")\n  |> keep(columns: [\"_time\", \"_value\", \"kind\"])\n"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.kind}",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "Totals since the buffer file was created",
+      "description": "dropped: removed to make room (readings only). refused: never stored, because the buffer or the disk was full or the message was too large.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "tagtrail-influx"
+      },
+      "gridPos": {
+        "x": 14,
+        "y": 31,
+        "w": 10,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "tagtrail-influx"
+          },
+          "query": "from(bucket: v.defaultBucket)\n  |> range(start: -30d)\n  |> filter(fn: (r) => r._measurement == \"buffer\" and r.site == \"${site}\")\n  |> filter(fn: (r) => r._field != \"received_ms\")\n  |> last()\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group()\n  |> keep(columns: [\"kind\", \"queued\", \"dropped\", \"refused\"])\n"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "minWidth": 80
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "kind": 0,
+              "queued": 1,
+              "dropped": 2,
+              "refused": 3
+            },
+            "renameByName": {
+              "kind": "Kind",
+              "queued": "Waiting",
+              "dropped": "Dropped",
+              "refused": "Refused"
+            },
+            "excludeByName": {}
+          }
+        }
+      ]
+    }
+  ]
+}

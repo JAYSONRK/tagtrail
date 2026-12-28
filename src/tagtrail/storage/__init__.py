@@ -31,6 +31,26 @@ class EventRecord:
     received_at: datetime
 
 
+@dataclass(frozen=True)
+class BufferCounts:
+    queued: int
+    dropped: int
+    refused: int
+
+
+@dataclass(frozen=True)
+class BufferRecord:
+    """The collector's report about its own disk buffer."""
+
+    site: str
+    ts: datetime
+    received_at: datetime
+    kinds: dict[str, BufferCounts]  # "reading" and "event"
+
+
+Record = TelemetryRecord | EventRecord | BufferRecord
+
+
 class StorageRejected(Exception):
     """The storage will never accept this record, so trying again is pointless."""
 
@@ -44,12 +64,15 @@ class Storage(Protocol):
     - Raise anything else if it could not be stored now. The same record is then offered again,
       for as long as it takes, so use a timeout inside and never block for ever.
     - The same record can arrive twice, so writing it again must not create a second copy.
-      For readings the key is (site, device, tag, ts), for events it is `event_id`.
+      For readings the key is (site, device, tag, ts), for events it is `event_id`, for buffer
+      reports (site, kind, ts).
     """
 
     async def write_telemetry(self, record: TelemetryRecord) -> None: ...
 
     async def write_event(self, record: EventRecord) -> None: ...
+
+    async def write_buffer(self, record: BufferRecord) -> None: ...
 
 
 class MemoryStorage:
@@ -58,6 +81,7 @@ class MemoryStorage:
     def __init__(self) -> None:
         self.telemetry: list[TelemetryRecord] = []
         self.events: list[EventRecord] = []
+        self.buffer: list[BufferRecord] = []
 
     async def write_telemetry(self, record: TelemetryRecord) -> None:
         self.telemetry.append(record)
@@ -65,9 +89,12 @@ class MemoryStorage:
     async def write_event(self, record: EventRecord) -> None:
         self.events.append(record)
 
+    async def write_buffer(self, record: BufferRecord) -> None:
+        self.buffer.append(record)
+
 
 class StdoutStorage:
-    """Prints one line per reading or event. Used by --dry-run."""
+    """Prints one line per reading, event or buffer kind. Used by --dry-run."""
 
     async def write_telemetry(self, record: TelemetryRecord) -> None:
         for r in record.readings:
@@ -78,6 +105,11 @@ class StdoutStorage:
     async def write_event(self, record: EventRecord) -> None:
         e = record.event
         self._print("event", e.ts, record.site, e.device, e.type, e.event_id, e.data)
+
+    async def write_buffer(self, record: BufferRecord) -> None:
+        for kind, c in record.kinds.items():
+            counts = f"queued={c.queued} dropped={c.dropped} refused={c.refused}"
+            self._print("buffer", record.ts, record.site, kind, counts)
 
     @staticmethod
     def _print(kind: str, ts: datetime, *values: object) -> None:

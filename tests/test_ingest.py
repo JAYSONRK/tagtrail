@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 
 import pytest
 
+from tagtrail.buffer import DiskQueue, FullPolicy, KindLimit
+from tagtrail.collector.buffered_sink import BufferedSink, buffer_topic
 from tagtrail.collector.events import Event, build_event_message, event_topic
 from tagtrail.collector.logic import Quality, Reading, build_payload, telemetry_topic
 from tagtrail.ingest.__main__ import main
@@ -13,6 +15,8 @@ from tagtrail.ingest.dedupe import SeenEvents, SeenEventsError
 from tagtrail.ingest.messages import MessageError, parse_message
 from tagtrail.ingest.service import MessageHandler
 from tagtrail.storage import (
+    BufferCounts,
+    BufferRecord,
     EventRecord,
     MemoryStorage,
     StdoutStorage,
@@ -26,6 +30,7 @@ TS = datetime(2026, 12, 28, 10, 0, 0, 123000, tzinfo=timezone.utc)
 NOW = datetime(2026, 12, 28, 10, 0, 5, tzinfo=timezone.utc)
 T_TOPIC = telemetry_topic(PREFIX, "s", "d1")
 E_TOPIC = event_topic(PREFIX, "s", "d1")
+B_TOPIC = buffer_topic(PREFIX, "s")
 READINGS = [Reading("t", 55.1, "degC", Quality.GOOD), Reading("u", None, "V", Quality.COMM_FAIL)]
 
 
@@ -44,6 +49,13 @@ def event(**changes) -> bytes:
     return json.dumps({**json.loads(build_event_message("s", e)), **changes}).encode()
 
 
+def buffer(**changes) -> bytes:
+    counts = {"reading": 0, "event": 0}
+    message = {"v": 1, "ts": "2026-12-28T10:00:00.123Z"}
+    message |= {"queued": counts, "dropped": {**counts, "reading": 2}, "refused": counts}
+    return json.dumps({**message, **changes}).encode()
+
+
 def parse(topic, payload):
     return parse_message(PREFIX, topic, payload, NOW)
 
@@ -55,6 +67,47 @@ def test_what_the_collector_builds_is_what_ingest_reads():
     assert parse(T_TOPIC, telemetry()) == TelemetryRecord("s", "d1", TS, NOW, tuple(READINGS))
     e = Event("d1", "door.opened", TS, {"door": 2})
     assert parse(E_TOPIC, build_event_message("s", e).encode()) == EventRecord("s", e, NOW)
+
+
+def test_the_collectors_buffer_report_is_what_ingest_reads(tmp_path):
+    limits = {
+        "reading": KindLimit(1, FullPolicy.DROP_OLDEST),
+        "event": KindLimit(1, FullPolicy.REFUSE),
+    }
+    queue = DiskQueue(tmp_path / "q", limits)
+    for kind in ("reading", "event") * 2:
+        queue.add(kind, "t", "x")
+    record = parse(B_TOPIC, json.dumps(BufferedSink(None, queue, B_TOPIC).stats()).encode())
+    queue.close()
+    assert record.site == "s"
+    assert record.kinds == {"reading": BufferCounts(1, 1, 0), "event": BufferCounts(1, 0, 1)}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"v": 2},
+        {"ts": "yesterday"},
+        {"queued": {"reading": 1}},
+        {"queued": {"reading": -1, "event": 0}},
+        {"queued": {"reading": 2**63, "event": 0}},
+        {"queued": {"reading": 1.5, "event": 0}},
+    ],
+)
+def test_bad_buffer_reports_are_rejected(changes):
+    with pytest.raises(MessageError):
+        parse(B_TOPIC, buffer(**changes))
+
+
+async def test_buffer_report_is_stored_and_counted():
+    storage = MemoryStorage()
+    handler = MessageHandler(PREFIX, storage, SeenEvents(":memory:", 10))
+    assert await handler.handle(B_TOPIC, buffer(), asyncio.Event())
+    kinds = {"reading": BufferCounts(0, 2, 0), "event": BufferCounts(0, 0, 0)}
+    (record,) = storage.buffer
+    assert isinstance(record, BufferRecord)
+    assert (record.site, record.ts, record.kinds) == ("s", TS, kinds)
+    assert handler.stats.buffer == 1
 
 
 def test_unknown_extra_fields_are_ignored():

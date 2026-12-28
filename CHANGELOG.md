@@ -18,6 +18,9 @@ All notable changes are listed here. The topic, payload and config formats are d
 - InfluxDB 2.x storage backend (`tagtrail.storage.influx`, no new dependency) and a registry of sites, devices and tags (`tagtrail.storage.registry`, `--show-registry`). New environment variable `INFLUXDB_URL` and config key `ingest.registry_path`, both optional.
 - `ingest` service in both Compose files, with its own volume `ingest-data`. The collector starts after it.
 - Ingest service (`tagtrail.ingest`, command `tagtrail-ingest`): checks every message, drops repeated events by `event_id`, retries while storage is down, and acknowledges a message only after it is stored. New storage interface (`tagtrail.storage`) and optional `ingest` config section. No topic or payload change.
+- Grafana dashboard "tagtrail overview", loaded from `grafana/provisioning/`: latest values with status (including stale), events, quality, one trend per tag, buffer counters.
+- The ingest service also stores the collector's buffer reports (InfluxDB measurement `buffer`). No topic or payload change.
+- Optional `INFLUXDB_READ_TOKEN`: a read-only InfluxDB token for Grafana. Without it Grafana uses `INFLUXDB_TOKEN`, as before.
 - Apache-2.0 licence (`LICENSE`, `NOTICE`).
 - Raspberry Pi production stack (`deploy/`) with an authenticated broker, started by hand with Docker Compose (draft). No deployment pipeline.
 

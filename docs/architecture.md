@@ -14,7 +14,7 @@ field device (Modbus)
       |
  InfluxDB 2.x                                                       (built)
       |
- Grafana         data source is set up, dashboards are not          (planned)
+ Grafana         overview dashboard, loaded from files              (built)
       |
  FastAPI: device registry, status, alarms, daily summaries          (planned)
 ```
@@ -78,6 +78,7 @@ field device (Modbus)
 |---|---|---|
 | `reading` | `site`, `device`, `tag` | `value` (always a decimal number; missing when there is none), `unit`, `quality`, `received_ms` |
 | `event` | `site`, `device`, `type` | `event_id`, `data` (JSON text), `received_ms` |
+| `buffer` | `site`, `kind` (`reading` or `event`) | `queued`, `dropped`, `refused`, `received_ms`: the collector's own report about its disk buffer |
 
 - The time of a point is the source time (`ts`). `received_ms` is when the ingest service took the message.
 - **Repeats overwrite.** InfluxDB identifies a point by measurement, tags and time. The same reading twice is one point.
@@ -94,6 +95,17 @@ A SQLite file with every site, device and tag that ever sent something, its unit
 python -m tagtrail.ingest --config config/tags.yaml --show-registry
 ```
 
+## Dashboard (built)
+
+`grafana/provisioning/` holds the data source and one dashboard, "tagtrail overview". Grafana loads both from these files, so a new installation has them without any clicking.
+
+- **Generic.** It has no site, device or tag names in it. The selectors at the top ask the database what exists, and one trend panel is repeated for each tag.
+- **Stale is worked out when the page is read**, not stored: a tag is `stale` when its newest reading is older than "Stale after" (default 3 minutes; it must be longer than `heartbeat_s`). A stored flag would need a service that writes it, and that service could be the very thing that stopped.
+- **Gaps stay gaps.** When nothing arrives for longer than "Stale after", the line stops. Shorter pauses are drawn as the last value being held, which is what report-on-change means.
+- **Trends show the last value of each time step**, never an average, so every point was really measured. Over long ranges short peaks can be missing. The quality panel shows the worst quality of each time step, so short failures stay visible.
+- **Grafana only needs to read.** It can use its own read-only token (`INFLUXDB_READ_TOKEN`, see `docs/deployment.md`).
+- Edits in the browser are not saved to the provisioned dashboard. Use "Save as copy", or change the file.
+
 ## Simulator (built)
 
 `python -m tagtrail.simulator` runs a read-only Modbus TCP device with a fixed register map and fault injection (failure window, delays). The tests and the Compose stack use it, so no hardware is needed.
@@ -101,10 +113,10 @@ python -m tagtrail.ingest --config config/tags.yaml --show-registry
 ## Planned pieces and the order they will be built
 
 1. ~~Disk-backed buffer in the collector (store-and-forward), with a size limit.~~ Built.
-2. ~~Ingest service and InfluxDB storage behind a small storage interface.~~ Built. Still open: marking `stale` tags.
+2. ~~Ingest service and InfluxDB storage behind a small storage interface.~~ Built. Stale tags are worked out by the dashboard; an alarm for them comes with the alarm engine.
 3. ~~Device registry~~ (built) and health API.
 4. Alarm engine (limits with delay and hysteresis), notifications, daily summaries.
-5. Provisioned Grafana dashboards.
+5. ~~Provisioned Grafana dashboard.~~ Built.
 6. MQTT authentication and TLS for anything beyond a local test.
 
 Later: a CAN adapter (reusing python-can and cantools), Sparkplug B, a web configuration UI.

@@ -20,7 +20,14 @@ import aiomqtt
 from tagtrail.config import MqttConfig
 from tagtrail.ingest.dedupe import SeenEvents, SeenEventsError
 from tagtrail.ingest.messages import MessageError, parse_message, subscriptions
-from tagtrail.storage import EventRecord, Storage, StorageRejected, TelemetryRecord
+from tagtrail.storage import (
+    BufferRecord,
+    EventRecord,
+    Record,
+    Storage,
+    StorageRejected,
+    TelemetryRecord,
+)
 from tagtrail.storage.registry import Registry, RegistryError
 
 log = logging.getLogger(__name__)
@@ -36,6 +43,7 @@ class IngestStats:
 
     telemetry: int = 0  # telemetry messages stored
     events: int = 0  # events stored
+    buffer: int = 0  # buffer reports stored
     duplicates: int = 0  # repeated events, not stored again
     rejected: int = 0  # messages that break the documented format
     storage_rejected: int = 0  # correct messages that storage will never accept
@@ -91,9 +99,13 @@ class MessageHandler:
             )
             return True
 
-    async def _handle_record(
-        self, topic: str, record: TelemetryRecord | EventRecord, stop: asyncio.Event
-    ) -> bool:
+    async def _handle_record(self, topic: str, record: Record, stop: asyncio.Event) -> bool:
+        if isinstance(record, BufferRecord):
+            # Kept by the broker, so it arrives again after every reconnect: same time, same point.
+            if not await self._store(lambda: self._storage.write_buffer(record), stop):
+                return False
+            self.stats.buffer += 1
+            return True
         if not isinstance(record, EventRecord):
             if not await self._store(lambda: self._storage.write_telemetry(record), stop):
                 return False

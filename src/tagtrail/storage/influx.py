@@ -4,6 +4,7 @@ Data model, the same for every kind of project:
 
     reading  tags: site, device, tag    fields: value, unit, quality, received_ms
     event    tags: site, device, type   fields: event_id, data, received_ms
+    buffer   tags: site, kind           fields: queued, dropped, refused, received_ms
 
 A point in InfluxDB is identified by measurement, tags and time; writing it again overwrites it.
 For a reading that is what we want. Two different events could share the same millisecond,
@@ -24,7 +25,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from tagtrail.storage import EventRecord, StorageRejected, TelemetryRecord
+from tagtrail.storage import BufferRecord, EventRecord, StorageRejected, TelemetryRecord
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 # These answers mean "this data will never be accepted". Everything else (no connection, wrong
@@ -52,6 +53,9 @@ class InfluxStorage:
 
     async def write_event(self, record: EventRecord) -> None:
         await asyncio.to_thread(self._write, event_line(record))
+
+    async def write_buffer(self, record: BufferRecord) -> None:
+        await asyncio.to_thread(self._write, buffer_lines(record))
 
     def _write(self, lines: str) -> None:
         request = urllib.request.Request(
@@ -115,6 +119,15 @@ def event_line(record: EventRecord) -> str:
         f"event,site={record.site},device={e.device},type={e.type} "
         f"event_id={_text(e.event_id)},{data}{_received(record.received_at)} "
         f"{_epoch_ns(e.ts) + event_offset_ns(e.event_id)}"
+    )
+
+
+def buffer_lines(record: BufferRecord) -> str:
+    return "\n".join(
+        f"buffer,site={record.site},kind={kind} "
+        f"queued={c.queued}i,dropped={c.dropped}i,refused={c.refused}i,"
+        f"{_received(record.received_at)} {_epoch_ns(record.ts)}"
+        for kind, c in record.kinds.items()
     )
 
 

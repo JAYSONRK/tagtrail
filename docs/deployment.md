@@ -11,7 +11,8 @@ stack was run on a Raspberry Pi 5 (arm64, Debian 12, Docker 28.3.2, Compose 2.38
 - Not proven: readings from a real Modbus device, and a long run.
 
 The version with the ingest service, InfluxDB storage and Mosquitto 2.1 has run on amd64 in a sandbox, with the
-simulator. It has not run on a Raspberry Pi yet.
+simulator, and all its services came up healthy on the Raspberry Pi 5 on 2026-12-28. The dashboard has been tested in
+a sandbox only.
 
 ## Supported hosts
 
@@ -130,13 +131,25 @@ docker compose exec ingest python -m tagtrail.ingest --config /config/tags.yaml 
 the database cannot be reached, `docker compose logs ingest` shows `storage_unavailable`, and the messages wait in the
 broker until it is back.
 
-In Grafana, open Explore, choose the InfluxDB data source and run:
+In Grafana, open Dashboards, folder `tagtrail`, "tagtrail overview": latest values, events, quality, one trend per tag
+and the buffer counters. Grafana listens on the host itself only. From another computer, use an SSH tunnel and open
+http://localhost:3000 there:
 
 ```
-from(bucket: "telemetry")
-  |> range(start: -1h)
-  |> filter(fn: (r) => r._measurement == "reading" and r._field == "value")
+ssh -L 3000:localhost:3000 <user>@<host>
 ```
+
+### Give Grafana a read-only token
+
+Grafana only reads, so it should not hold the admin token. Until you do this it uses `INFLUXDB_TOKEN`. Create a token
+that can read this one bucket and nothing else (run it once, in `deploy/`):
+
+```
+docker compose exec influxdb sh -c 'influx auth create --org "$DOCKER_INFLUXDB_INIT_ORG" --description "grafana read only" --read-bucket "$(influx bucket list --org "$DOCKER_INFLUXDB_INIT_ORG" --name "$DOCKER_INFLUXDB_INIT_BUCKET" --hide-headers | cut -f1)"'
+```
+
+Copy the token from the output into `.env` as `INFLUXDB_READ_TOKEN=...`, then run `docker compose up -d`. Only Grafana
+restarts. Treat the token like a password: whoever has it can read all stored data.
 
 To read the collector's recent log:
 
@@ -214,6 +227,11 @@ The same commands. Mosquitto changes from 2.0 to 2.1 and keeps its waiting messa
 (`mosquitto.sqlite3`); the old `mosquitto.db` is no longer read. That loses nothing that matters: before this version no
 service had messages waiting there. `.env`, `config/tags.yaml` and `passwd` stay as they are.
 
+### From a version without the dashboard
+
+The same commands. Then create the read-only token (above). The buffer counters start on the day of the update, because
+they were not stored before.
+
 ## Roll back
 
 ```
@@ -240,6 +258,6 @@ Go back to the newest version with `git checkout main`.
   (commented out) and has not been tested on hardware.
 - Updates are manual. Nothing restarts the stack when the repository changes.
 - The ingest service uses the InfluxDB admin token from `.env`. A token that can only write to the one bucket would be
-  safer and is not set up yet.
+  safer and is not set up yet. Grafana also uses it until you set `INFLUXDB_READ_TOKEN`.
 - InfluxDB keeps data for ever by default, so watch the disk. There is no backup routine yet.
 - While ingest or InfluxDB is down, the broker keeps up to 100,000 messages and then discards the newest ones.

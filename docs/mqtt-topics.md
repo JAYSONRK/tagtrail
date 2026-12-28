@@ -48,7 +48,7 @@ The receive time is added by the ingest service when it stores the reading, so t
 | `good` | Read successfully and inside the configured range. |
 | `out_of_range` | Read successfully but outside `eng_min` / `eng_max`, or not a finite number. The value is kept as read (`null` if it is not finite). |
 | `comm_fail` | The device could not be read: unreachable, timeout, an error answer, or undecodable data. `value` is `null`. |
-| `stale` | Reserved. Set later by the ingest service when data stops arriving. The collector never sends it. |
+| `stale` | Reserved, never sent. The dashboard shows it for a tag whose newest reading is too old. |
 
 ## Event payload (draft)
 
@@ -105,6 +105,8 @@ They have no `data`. One event is sent after every collector start, so a consume
 | `queued` | Messages waiting on disk, per kind. |
 | `dropped` | Messages removed to make room (only readings), since the buffer file was created. |
 | `refused` | Messages not stored because the buffer was full, the disk failed or was full, or the message was larger than 64 KB, since the buffer file was created. |
+
+The ingest service stores these reports too, so the dashboard can show them. The topic is retained: after a reconnect the last report arrives again and overwrites itself.
 
 ## What the ingest service rejects
 

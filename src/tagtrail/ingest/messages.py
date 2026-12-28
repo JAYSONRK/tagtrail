@@ -22,7 +22,7 @@ from pydantic import (
 from tagtrail.collector.events import Event, EventError
 from tagtrail.collector.logic import Quality, Reading
 from tagtrail.config.models import NAME_PATTERN
-from tagtrail.storage import EventRecord, TelemetryRecord
+from tagtrail.storage import BufferCounts, BufferRecord, EventRecord, Record, TelemetryRecord
 
 MAX_PAYLOAD_BYTES = 65536  # the same limit as the collector's disk buffer
 
@@ -82,26 +82,45 @@ class _Event(_Message):
     data: dict[str, Any] | None = None
 
 
+# InfluxDB whole numbers have 64 bits.
+Count = Annotated[int, Field(ge=0, lt=2**63)]
+
+
+class _Counts(_Message):
+    reading: Count
+    event: Count
+
+
+class _Buffer(_Message):
+    v: Literal[1]
+    ts: Timestamp
+    queued: _Counts
+    dropped: _Counts
+    refused: _Counts
+
+
+_MODELS = {"telemetry": _Telemetry, "event": _Event, "buffer": _Buffer}
+
+
 def subscriptions(prefix: str, site_id: str) -> list[str]:
-    base = f"{prefix}/site/{site_id}/device/+"
-    return [f"{base}/telemetry", f"{base}/event"]
+    base = f"{prefix}/site/{site_id}"
+    return [f"{base}/device/+/telemetry", f"{base}/device/+/event", f"{base}/collector/buffer"]
 
 
-def parse_message(
-    prefix: str, topic: str, payload: bytes, received_at: datetime
-) -> TelemetryRecord | EventRecord:
+def parse_message(prefix: str, topic: str, payload: bytes, received_at: datetime) -> Record:
     """Raises MessageError if anything is wrong."""
     site, device, kind = _split_topic(prefix, topic)
     if len(payload) > MAX_PAYLOAD_BYTES:
         raise MessageError(f"payload is larger than {MAX_PAYLOAD_BYTES} bytes")
-    model = _Telemetry if kind == "telemetry" else _Event
     try:
-        message = model.model_validate_json(payload)
+        message = _MODELS[kind].model_validate_json(payload)
     except ValidationError as exc:
         raise MessageError(_describe(exc)) from None
+    ts = datetime.fromisoformat(message.ts[:-1]).replace(tzinfo=timezone.utc)
+    if isinstance(message, _Buffer):
+        return BufferRecord(site, ts, received_at, _counts_by_kind(message))
     if (message.site, message.device) != (site, device):
         raise MessageError("site or device in the payload does not match the topic")
-    ts = datetime.fromisoformat(message.ts[:-1]).replace(tzinfo=timezone.utc)
     if isinstance(message, _Telemetry):
         readings = tuple(
             Reading(r.tag, r.value, r.unit, Quality(r.quality)) for r in message.readings
@@ -114,16 +133,26 @@ def parse_message(
     return EventRecord(site, event, received_at)
 
 
+def _counts_by_kind(message: _Buffer) -> dict[str, BufferCounts]:
+    return {
+        kind: BufferCounts(
+            getattr(message.queued, kind),
+            getattr(message.dropped, kind),
+            getattr(message.refused, kind),
+        )
+        for kind in _Counts.model_fields
+    }
+
+
 def _split_topic(prefix: str, topic: str) -> tuple[str, str, str]:
-    parts = topic.removeprefix(prefix + "/").split("/")
-    if (
-        not topic.startswith(prefix + "/")
-        or len(parts) != 5
-        or (parts[0], parts[2]) != ("site", "device")
-        or parts[4] not in ("telemetry", "event")
-    ):
-        raise MessageError("unexpected topic")
-    return parts[1], parts[3], parts[4]
+    """Site, device ("" for the collector's own report) and kind."""
+    if topic.startswith(prefix + "/"):
+        match topic.removeprefix(prefix + "/").split("/"):
+            case ["site", site, "device", device, ("telemetry" | "event") as kind]:
+                return site, device, kind
+            case ["site", site, "collector", "buffer"]:
+                return site, "", "buffer"
+    raise MessageError("unexpected topic")
 
 
 def _describe(exc: ValidationError) -> str:
