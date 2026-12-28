@@ -26,6 +26,7 @@ dev = [
 
 [project.scripts]
 tagtrail-collector = "tagtrail.collector.__main__:main"
+tagtrail-ingest = "tagtrail.ingest.__main__:main"
 tagtrail-simulator = "tagtrail.simulator.__main__:main"
 
 [tool.setuptools.packages.find]

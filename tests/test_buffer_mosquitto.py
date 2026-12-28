@@ -4,16 +4,19 @@ Skipped when the `mosquitto` program is not installed (it is not a Python depend
 """
 
 import asyncio
+import json
 import shutil
 import socket
 import subprocess
 import time
+from datetime import datetime, timezone
 
 import aiomqtt
 import pytest
 
 from tagtrail.buffer import DiskQueue, FullPolicy, KindLimit
 from tagtrail.collector.buffered_sink import BufferedSink
+from tagtrail.collector.events import EventPublisher
 from tagtrail.collector.sinks import MqttSink
 from tagtrail.config import MqttConfig
 
@@ -148,5 +151,32 @@ async def test_outage_broker_restart_and_collector_restart(tmp_path, broker):
     broker.start()
     got = await collect(broker.port, 20)
     assert got == [f"r{i}" for i in range(40, 60)]
+    # The subscriber can see the last message just before the collector has handled the broker's
+    # acknowledgement and removed it from the queue, so give that a moment.
+    deadline = time.monotonic() + 5
+    while any(sink.stats()["queued"].values()) and time.monotonic() < deadline:
+        await asyncio.sleep(0.02)
     assert sink.stats()["queued"] == {"reading": 0, "event": 0}
+    await sink.stop()
+
+
+async def test_events_made_during_an_outage_survive_a_restart_and_arrive_once(tmp_path, broker):
+    broker.start()
+    await register_checker(broker.port)
+    broker.stop()
+
+    ts = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
+    sink = make_sink(tmp_path, broker.port)
+    await sink.start()
+    events = EventPublisher("test", sink, "tagtrail/v1")
+    for i in range(10):
+        assert await events.emit("d1", "door.opened", ts, {"n": i})
+    await sink.stop()  # collector restarts during the outage
+
+    sink = make_sink(tmp_path, broker.port)
+    await sink.start()
+    broker.start()
+    got = [json.loads(p) for p in await collect(broker.port, 10)]
+    assert [e["data"]["n"] for e in got] == list(range(10))
+    assert len({e["event_id"] for e in got}) == 10
     await sink.stop()

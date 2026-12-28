@@ -111,11 +111,19 @@ class BufferConfig(_Strict):
     status_interval_s: float = Field(30.0, gt=0)
 
 
+class IngestConfig(_Strict):
+    """Ingest service. The collector ignores this section."""
+
+    state_path: str = Field("data/ingest.sqlite3", min_length=1)
+    max_event_ids: int = Field(100_000, ge=1)
+
+
 class SiteConfig(_Strict):
     config_version: Literal[1]
     site_id: str = Field(pattern=NAME_PATTERN)
     mqtt: MqttConfig = Field(default_factory=MqttConfig)
     buffer: BufferConfig = Field(default_factory=BufferConfig)
+    ingest: IngestConfig = Field(default_factory=IngestConfig)
     devices: list[DeviceConfig] = Field(min_length=1)
 
     @model_validator(mode="after")

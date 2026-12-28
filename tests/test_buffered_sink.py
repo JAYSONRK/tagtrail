@@ -169,3 +169,17 @@ def test_buffer_config_defaults_and_old_files_still_load():
     assert site.buffer.path == "data/buffer.sqlite3"
     assert site.buffer.max_readings == 200_000
     assert site.buffer.max_events == 50_000
+
+
+async def test_first_drop_after_a_restart_is_logged_again(tmp_path, caplog):
+    for run in (1, 2):
+        caplog.clear()
+        inner = FlakySink()
+        inner.up = False
+        s = sink(inner, queue(tmp_path / "q", readings=2))
+        await s.start()
+        for i in range(5):
+            await s.publish(TELEMETRY, f"r{i}")
+        assert caplog.text.count("buffer_full_dropping_oldest") == 1, f"run {run}"
+        await s.stop()
+    assert s.stats()["dropped"]["reading"] == 8  # 3 in the first run, 5 in the second

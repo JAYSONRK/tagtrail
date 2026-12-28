@@ -12,6 +12,7 @@ See `config/tags.example.yaml` for a complete example.
 | `site_id` | yes | Lower-case letters, digits, `_` and `-`; starts with a letter; up to 64 characters. |
 | `mqtt` | no | Broker settings (below). |
 | `buffer` | no | Disk buffer settings (below). |
+| `ingest` | no | Ingest service settings (below). The collector ignores them. |
 | `devices` | yes | At least one device. Device ids must be unique. |
 
 ## `mqtt`
@@ -38,6 +39,15 @@ The collector keeps every message on disk until the broker has acknowledged it (
 | `status_interval_s` | `30` | How often the buffer counters are published. |
 
 If the file cannot be opened (no permission, damaged, or in use by another collector), the collector refuses to start with a clear message.
+
+## `ingest`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `state_path` | `data/ingest.sqlite3` | File with the ids of events already stored. Not used with `--dry-run`, so not used yet. |
+| `max_event_ids` | `100000` | How many of the newest event ids are kept to recognise repeats. |
+
+The ingest service uses the `mqtt` section too, with its own fixed client id `tagtrail-ingest-{site_id}`.
 
 ## `devices[]`
 

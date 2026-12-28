@@ -18,7 +18,7 @@ import json
 import logging
 from datetime import datetime, timezone
 
-from tagtrail.buffer import AddResult, DiskQueue
+from tagtrail.buffer import AddResult, DiskQueue, DiskQueueError
 from tagtrail.collector.sinks import Sink
 
 log = logging.getLogger(__name__)
@@ -59,6 +59,7 @@ class BufferedSink:
         self._wake = asyncio.Event()
         self._stopping = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
+        self._drop_logged: set[str] = set()
         self.sent = 0
 
     async def start(self) -> None:
@@ -86,10 +87,21 @@ class BufferedSink:
     async def publish(self, topic: str, payload: str) -> bool:
         """Store the message on disk. True if stored, False if it was refused."""
         kind = message_kind(topic)
-        result = await asyncio.to_thread(self._queue.add, kind, topic, payload)
+        try:
+            result = await asyncio.to_thread(self._queue.add, kind, topic, payload)
+        except DiskQueueError as exc:
+            log.error(
+                "buffer_refused kind=%s reason=storage_error refused_total=%d error=%s",
+                kind,
+                self._queue.refused[kind],
+                exc,
+            )
+            return False
         if result is AddResult.STORED_DROPPED_OLDEST:
             dropped = self._queue.dropped[kind]
-            if dropped == 1 or dropped % 1000 == 0:
+            # The total survives restarts: log the first drop of this run, then every 1000th.
+            if kind not in self._drop_logged or dropped % 1000 == 0:
+                self._drop_logged.add(kind)
                 log.warning("buffer_full_dropping_oldest kind=%s dropped_total=%d", kind, dropped)
         elif not result.stored:
             log.error(

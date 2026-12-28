@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pymodbus.client import AsyncModbusSerialClient, AsyncModbusTcpClient
 from pymodbus.exceptions import ModbusException
 
+from tagtrail.collector.events import DEVICE_REACHABLE, DEVICE_UNREACHABLE, EventPublisher
 from tagtrail.collector.logic import (
     DeadbandFilter,
     Reading,
@@ -73,6 +74,7 @@ class DevicePoller:
         sink: Sink,
         topic_prefix: str,
         *,
+        events: EventPublisher | None = None,
         deadband: DeadbandFilter | None = None,
         clock: Callable[[], datetime] = _utcnow,
         monotonic: Callable[[], float] = time.monotonic,
@@ -81,6 +83,7 @@ class DevicePoller:
         self.site_id = site_id
         self.device = device
         self._sink = sink
+        self._events = events
         self._topic = telemetry_topic(topic_prefix, site_id, device.id)
         self._filter = deadband or DeadbandFilter()
         self._clock = clock
@@ -89,6 +92,7 @@ class DevicePoller:
         self._client: ModbusClient | None = None
         self._tags: dict[str, TagConfig] = {t.name: t for t in device.tags}
         self._unreachable = False
+        self._reported_unreachable: bool | None = None  # nothing reported yet
         self._failing: set[str] = set()
         self.failed_publishes = 0
 
@@ -117,6 +121,7 @@ class DevicePoller:
             while not stop.is_set():
                 ts = self._clock()
                 readings = await self.poll_once()
+                await self._report_reachability(ts)
                 await self._publish(ts, readings)
                 next_poll += interval
                 delay = next_poll - self._monotonic()
@@ -195,6 +200,20 @@ class DevicePoller:
             # Publish these tags again on the next poll instead of waiting for a change.
             self._filter.forget(self.device.id, [r.tag for r in selected])
 
+    async def _report_reachability(self, ts: datetime) -> None:
+        """Emit one event after the first poll, then one each time the state changes.
+
+        The first one is sent even when all is well: a consumer that last heard "unreachable"
+        before a collector restart would otherwise never learn that the device is back.
+        A refused event is not repeated, so the refused counter equals the events lost.
+        """
+        if self._events is None or self._unreachable == self._reported_unreachable:
+            return
+        self._reported_unreachable = self._unreachable
+        await self._events.emit(
+            self.device.id, DEVICE_UNREACHABLE if self._unreachable else DEVICE_REACHABLE, ts
+        )
+
     def _set_reachable(self, reachable: bool, detail: str) -> None:
         if reachable and self._unreachable:
             log.info("device_reachable device=%s", self.device.id)
@@ -230,8 +249,9 @@ async def run_collector(site: SiteConfig, sink: Sink, stop: asyncio.Event) -> No
     """Run one poller per device until `stop` is set."""
     await sink.start()
     try:
+        events = EventPublisher(site.site_id, sink, site.mqtt.topic_prefix)
         pollers = [
-            DevicePoller(site.site_id, device, sink, site.mqtt.topic_prefix)
+            DevicePoller(site.site_id, device, sink, site.mqtt.topic_prefix, events=events)
             for device in site.devices
         ]
         await asyncio.gather(*(_run_supervised(p, stop) for p in pollers))

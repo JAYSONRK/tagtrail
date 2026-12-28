@@ -13,6 +13,12 @@ All notable changes are listed here. The topic, payload and config formats are d
 - Deployment docs: any 64-bit Linux host (amd64 or arm64; Raspberry Pi, mini PC or server); 32-bit is not supported.
 - Deployment docs updated after a first run on a Raspberry Pi 5 (arm64, 2026-12-23): the image builds, the stack starts, and telemetry from the simulator arrives with quality `good`; a real device and a long run are not proven yet. The setup steps now cover the broker host name (`mosquitto`, not `localhost`), the owner of the `passwd` file, the password prompt, a buffer check and reading recent logs. New section: "Try it with the simulator".
 - Disk buffer (store-and-forward): standalone `tagtrail.buffer` package (SQLite queue), `BufferedSink` in the collector, optional `buffer` config section, retained `.../collector/buffer` counters topic, `collector-data` volume in both Compose files. `MqttSink` gained `publish_retained` and a `buffered` option.
-- Draft event topic and payload (`.../device/{device_id}/event`) and the planned buffer-full rule, documented in `docs/mqtt-topics.md`. Nothing produces events yet.
+- Draft event topic and payload (`.../device/{device_id}/event`) and the planned buffer-full rule, documented in `docs/mqtt-topics.md`.
+- Events through the disk buffer: `collector/events.py` (validation, `event_id`, `EventPublisher`). The collector now sends `device.reachable` and `device.unreachable`; no config change.
+- Ingest service (`tagtrail.ingest`, command `tagtrail-ingest`), dry run only: checks every message, drops repeated events by `event_id`, retries while storage is down, and acknowledges a message only after it is stored. New storage interface (`tagtrail.storage`) and optional `ingest` config section. No topic or payload change.
 - Apache-2.0 licence (`LICENSE`, `NOTICE`).
 - Raspberry Pi production stack (`deploy/`) with an authenticated broker, started by hand with Docker Compose (draft). No deployment pipeline.
+
+### Fixed
+- Disk buffer: when a write failed while the readings buffer was full (for example a full disk), the counters reported a dropped reading that was still stored. A failed write now changes nothing except the `refused` counter.
+- Disk buffer: the `dropped` and `refused` totals are kept in the buffer file and survive a collector restart. Existing buffer files get the new table automatically.

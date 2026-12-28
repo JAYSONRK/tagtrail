@@ -1,7 +1,8 @@
 """Disk-backed FIFO queue on SQLite (standard library only).
 
 Interface, in short:
-    add(kind, topic, payload)   store one message; returns what happened
+    add(kind, topic, payload)   store one message; returns what happened. If the disk fails
+                                it raises DiskQueueError and counts the message as refused
     oldest(limit)               the oldest messages, in the order they were added
     confirm(message_id)         remove a message after it was delivered
 
@@ -36,7 +37,7 @@ SCHEMA_VERSION = 1
 
 
 class DiskQueueError(Exception):
-    """The queue file cannot be opened or has an unknown format."""
+    """The queue file cannot be opened or written, or has an unknown format."""
 
 
 class FullPolicy(str, Enum):
@@ -83,6 +84,11 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_kind_id ON messages (kind, id);
+CREATE TABLE IF NOT EXISTS counters (
+    kind TEXT PRIMARY KEY,
+    dropped INTEGER NOT NULL,
+    refused INTEGER NOT NULL
+);
 """
 
 
@@ -108,9 +114,12 @@ class DiskQueue:
         self._lock = threading.Lock()
         self._conn = self._open()
         self._counts = self._load_counts()
-        # Counters since this object was created (not kept across restarts).
+        # Totals since the queue file was created; they are kept in the file.
         self.dropped: dict[str, int] = {k: 0 for k in self._limits}
         self.refused: dict[str, int] = {k: 0 for k in self._limits}
+        self._load_totals()
+        # Kinds whose refused total could not be written yet, for example on a full disk.
+        self._unsaved: set[str] = set()
 
     # -- public interface -------------------------------------------------------------
 
@@ -118,29 +127,39 @@ class DiskQueue:
         limit = self._limit(kind)
         if len(payload.encode("utf-8")) > self._max_payload_bytes:
             with self._lock:
-                self.refused[kind] += 1
+                self._count_refused(kind)
             return AddResult.REFUSED_TOO_LARGE
         with self._lock:
-            result = AddResult.STORED
-            with self._conn:  # one transaction
-                if self._counts[kind] >= limit.max_messages:
-                    if limit.when_full is FullPolicy.REFUSE:
-                        self.refused[kind] += 1
-                        return AddResult.REFUSED_FULL
-                    removed = self._conn.execute(
-                        "DELETE FROM messages WHERE id = "
-                        "(SELECT id FROM messages WHERE kind = ? ORDER BY id LIMIT 1)",
-                        (kind,),
-                    ).rowcount
-                    self._counts[kind] -= removed
-                    self.dropped[kind] += removed
-                    result = AddResult.STORED_DROPPED_OLDEST
-                self._conn.execute(
-                    "INSERT INTO messages (kind, topic, payload, created_at) VALUES (?, ?, ?, ?)",
-                    (kind, topic, payload, self._clock()),
-                )
-            self._counts[kind] += 1
-            return result
+            full = self._counts[kind] >= limit.max_messages
+            if full and limit.when_full is FullPolicy.REFUSE:
+                self._count_refused(kind)
+                return AddResult.REFUSED_FULL
+            removed = 0
+            try:
+                with self._conn:  # one transaction
+                    if full:
+                        removed = self._conn.execute(
+                            "DELETE FROM messages WHERE id = "
+                            "(SELECT id FROM messages WHERE kind = ? ORDER BY id LIMIT 1)",
+                            (kind,),
+                        ).rowcount
+                    self._conn.execute(
+                        "INSERT INTO messages (kind, topic, payload, created_at) "
+                        "VALUES (?, ?, ?, ?)",
+                        (kind, topic, payload, self._clock()),
+                    )
+                    # Same transaction, so messages and totals can never disagree.
+                    for name in self._unsaved | ({kind} if removed else set()):
+                        extra = removed if name == kind else 0
+                        self._write_totals(name, self.dropped[name] + extra)
+            except sqlite3.Error as exc:  # e.g. the disk is full; the transaction is undone
+                self._count_refused(kind)
+                raise DiskQueueError(f"{self.path}: cannot store the message: {exc}") from exc
+            # Only count what was really committed.
+            self._counts[kind] += 1 - removed
+            self.dropped[kind] += removed
+            self._unsaved.clear()
+            return AddResult.STORED_DROPPED_OLDEST if full else AddResult.STORED
 
     def oldest(self, limit: int = 100) -> list[Message]:
         with self._lock:
@@ -186,6 +205,30 @@ class DiskQueue:
             return self._limits[kind]
         except KeyError:
             raise ValueError(f"unknown message kind {kind!r}") from None
+
+    def _count_refused(self, kind: str) -> None:
+        """Count in memory first, then try to save. Call it with the lock held."""
+        self.refused[kind] += 1
+        self._unsaved.add(kind)
+        try:
+            with self._conn:
+                self._write_totals(kind, self.dropped[kind])
+        except sqlite3.Error:
+            return  # still in _unsaved: written together with the next stored message
+        self._unsaved.discard(kind)
+
+    def _write_totals(self, kind: str, dropped: int) -> None:
+        self._conn.execute(
+            "INSERT OR REPLACE INTO counters (kind, dropped, refused) VALUES (?, ?, ?)",
+            (kind, dropped, self.refused[kind]),
+        )
+
+    def _load_totals(self) -> None:
+        rows = self._conn.execute("SELECT kind, dropped, refused FROM counters")
+        for kind, dropped, refused in rows:
+            if kind in self._limits:
+                self.dropped[kind] = dropped
+                self.refused[kind] = refused
 
     def _open(self) -> sqlite3.Connection:
         try:
