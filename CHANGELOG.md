@@ -15,9 +15,14 @@ All notable changes are listed here. The topic, payload and config formats are d
 - Disk buffer (store-and-forward): standalone `tagtrail.buffer` package (SQLite queue), `BufferedSink` in the collector, optional `buffer` config section, retained `.../collector/buffer` counters topic, `collector-data` volume in both Compose files. `MqttSink` gained `publish_retained` and a `buffered` option.
 - Draft event topic and payload (`.../device/{device_id}/event`) and the planned buffer-full rule, documented in `docs/mqtt-topics.md`.
 - Events through the disk buffer: `collector/events.py` (validation, `event_id`, `EventPublisher`). The collector now sends `device.reachable` and `device.unreachable`; no config change.
-- Ingest service (`tagtrail.ingest`, command `tagtrail-ingest`), dry run only: checks every message, drops repeated events by `event_id`, retries while storage is down, and acknowledges a message only after it is stored. New storage interface (`tagtrail.storage`) and optional `ingest` config section. No topic or payload change.
+- InfluxDB 2.x storage backend (`tagtrail.storage.influx`, no new dependency) and a registry of sites, devices and tags (`tagtrail.storage.registry`, `--show-registry`). New environment variable `INFLUXDB_URL` and config key `ingest.registry_path`, both optional.
+- `ingest` service in both Compose files, with its own volume `ingest-data`. The collector starts after it.
+- Ingest service (`tagtrail.ingest`, command `tagtrail-ingest`): checks every message, drops repeated events by `event_id`, retries while storage is down, and acknowledges a message only after it is stored. New storage interface (`tagtrail.storage`) and optional `ingest` config section. No topic or payload change.
 - Apache-2.0 licence (`LICENSE`, `NOTICE`).
 - Raspberry Pi production stack (`deploy/`) with an authenticated broker, started by hand with Docker Compose (draft). No deployment pipeline.
+
+### Changed
+- Mosquitto 2.0.18 -> 2.1.4 in both Compose files. It now keeps up to 100,000 waiting messages (before: 1,000) and writes each one to disk at once with its SQLite persistence.
 
 ### Fixed
 - Disk buffer: when a write failed while the readings buffer was full (for example a full disk), the counters reported a dropped reading that was still stored. A failed write now changes nothing except the `refused` counter.

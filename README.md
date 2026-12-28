@@ -4,7 +4,7 @@
 
 tagtrail reads values ("tags") from field devices, marks each one with a quality flag and a UTC timestamp, and publishes them over MQTT. It is meant to run for months on a Raspberry Pi, a mini or industrial PC, or a server (any 64-bit Linux, amd64 or arm64), and to be honest about what it knows: a failed read is reported as a failed read, never as a zero.
 
-> **Status: pre-alpha (v0.0.1).** The collector and a simulator work and are tested. Storage in InfluxDB, dashboards, alarms and reports are planned and **not built yet**. Read [Status](#status) and [Known limitations](#known-limitations) before relying on anything here.
+> **Status: pre-alpha (v0.0.1).** The collector and a simulator work and are tested. Readings and events are stored in InfluxDB. Dashboards, alarms and reports are planned and **not built yet**. Read [Status](#status) and [Known limitations](#known-limitations) before relying on anything here.
 
 ## Why it exists
 
@@ -19,9 +19,11 @@ field device (Modbus)
       |
  MQTT broker (Mosquitto)                                             in Compose
       |
- ingest service   check, drop repeated events                        built, dry run only
+ ingest service   check, drop repeated events, store                 built
       |
- InfluxDB 2.x -> Grafana dashboards                                  planned
+ InfluxDB 2.x                                                        built
+      |
+ Grafana dashboards                                                  planned
       |
  API, alarms, daily summaries                                        planned
 ```
@@ -44,11 +46,11 @@ Design rules:
 | Disk buffer for offline periods (store and forward) | built, tested against Mosquitto in a sandbox (outage, broker restart, collector killed mid-outage); on a Raspberry Pi 5 it drained with nothing dropped after the broker was unreachable at first |
 | Events (one-off happenings), sent through the disk buffer; the collector reports a device becoming reachable or unreachable | built, tested against the simulator and Mosquitto in a sandbox |
 | Modbus simulator with fault injection | built |
-| Docker Compose stacks (development and production on a Linux host) | production stack run on a Raspberry Pi 5 (arm64) with the simulator, telemetry arrived with quality `good`; real device and long run not yet proven; development stack not run end to end |
+| Docker Compose stacks (development and production on a Linux host) | production stack run on a Raspberry Pi 5 (arm64) with the simulator, telemetry arrived with quality `good`; real device and long run not yet proven; with storage, both stacks have run in a sandbox only |
 | Modbus RTU (serial) | written, not tested on hardware |
-| Ingest service: checks messages, drops repeated events | built, dry run only; tested against Mosquitto in a sandbox (storage down, restarts, broker outage) |
-| InfluxDB storage | planned |
-| Dashboards, alarms, daily summaries, device registry API | planned |
+| Ingest service: checks messages, drops repeated events | built, tested against Mosquitto in a sandbox (database down, restarts, broker force-killed) |
+| InfluxDB storage, registry of sites, devices and tags | built, tested against InfluxDB 2.7 in a sandbox; not yet on a Raspberry Pi |
+| Dashboards, alarms, daily summaries, health and registry API | planned |
 | CAN bus | later |
 
 ## Quick start
@@ -96,7 +98,7 @@ This starts Mosquitto, InfluxDB, Grafana, the simulator and the collector. Watch
 docker compose exec mosquitto mosquitto_sub -t "tagtrail/#" -v
 ```
 
-Grafana is at http://localhost:3000 and InfluxDB at http://localhost:8086 (both bound to this computer only). InfluxDB and Grafana start, but nothing writes to them yet: the storage backend is the next piece.
+Grafana is at http://localhost:3000 and InfluxDB at http://localhost:8086 (both bound to this computer only). Readings arrive in the bucket `telemetry`; look at them in Grafana under Explore. Ready-made dashboards come later.
 
 ## Configuration
 
@@ -136,11 +138,10 @@ The full reference is in [`docs/tag-config.md`](docs/tag-config.md), and a compl
 ## Known limitations
 
 - **Disk buffer limits.** While the broker is unreachable, messages wait on disk and are sent in order when it returns. The buffer is bounded (default 200,000 readings and 50,000 events): when it is full, the oldest readings are dropped and counted, and new events are refused and counted. Delivery is at-least-once, so a message can arrive twice after a crash; the ingest service drops repeated events. The dropped and refused totals are kept in the buffer file and survive a restart. Not yet measured on a Raspberry Pi (SD-card wear, speed, power loss).
-- **Nothing writes to InfluxDB yet.** The ingest service checks messages and removes repeated events, but it only prints them (`--dry-run`). No data reaches the database or the dashboards.
-- **The broker's waiting list is not configured yet.** With default settings Mosquitto keeps at most 1,000 messages for a stopped ingest service, and loses them if it is killed. See `docs/architecture.md`.
-- **No alarms, reports or dashboards yet.**
+- **The broker's waiting list has a limit.** While the ingest service or the database is down, Mosquitto keeps up to 100,000 messages on disk, then discards the newest ones, events too. See `docs/architecture.md`.
+- **No alarms, reports or ready-made dashboards yet.**
 - **Modbus RTU (serial) is untested** on real hardware.
-- **The Compose stacks have had little testing.** The production stack was run on one Raspberry Pi 5 with the simulator, up to the MQTT broker; a real Modbus device and a long run are not proven. The development stack has only had its syntax checked.
+- **The Compose stacks have had little testing.** The production stack was run on one Raspberry Pi 5 with the simulator, up to the MQTT broker; a real Modbus device and a long run are not proven. With the ingest service and storage, both stacks have run only in a sandbox.
 - Each tag is read with its own request; grouped reads come later.
 - The development MQTT broker has no authentication or TLS. Do not expose it beyond your own computer. The production stack requires a password but also has no TLS, so keep its port unpublished.
 - The topic, payload and config formats are drafts until `v0.1.0`.
@@ -148,8 +149,8 @@ The full reference is in [`docs/tag-config.md`](docs/tag-config.md), and a compl
 ## Roadmap
 
 1. ~~A disk-backed buffer in the collector, with a size limit.~~ Built.
-2. ~~The ingest service~~ (built) and InfluxDB storage behind a small storage interface.
-3. A device registry and health API.
+2. ~~The ingest service and InfluxDB storage behind a small storage interface.~~ Built.
+3. ~~A device registry~~ (built) and health API.
 4. An alarm engine (limits with delay and hysteresis), notifications and daily summaries.
 5. Provisioned Grafana dashboards, a long soak test, and a first tagged release (`v0.1.0`).
 6. CAN bus support.

@@ -10,7 +10,8 @@ stack was run on a Raspberry Pi 5 (arm64, Debian 12, Docker 28.3.2, Compose 2.38
   unchanged tags out of the messages, and the buffer showed 0 queued, 0 dropped and 0 refused.
 - Not proven: readings from a real Modbus device, and a long run.
 
-On amd64 only the image build was tested, in a sandbox; the full stack has not been started there.
+The version with the ingest service, InfluxDB storage and Mosquitto 2.1 has run on amd64 in a sandbox, with the
+simulator. It has not run on a Raspberry Pi yet.
 
 ## Supported hosts
 
@@ -26,8 +27,8 @@ There is no deployment pipeline, no CI/CD, no runner on the host and no Docker H
 repository on the host and run Docker Compose by hand. The collector image is built on the host itself, so it
 always matches its architecture (amd64 or arm64).
 
-On the host everything runs as containers from `deploy/docker-compose.yml`: Mosquitto, InfluxDB, Grafana and the
-collector. Only Grafana publishes a port (by default on the host itself only). The broker is reachable only by
+On the host everything runs as containers from `deploy/docker-compose.yml`: Mosquitto, InfluxDB, Grafana, the
+collector and the ingest service. Only Grafana publishes a port (by default on the host itself only). The broker is reachable only by
 containers of the same stack.
 
 Nothing on GitHub connects to the host. Run the tests yourself with `pytest` (see the README).
@@ -73,7 +74,7 @@ collector log shows `mqtt_unreachable host=localhost`.
 Create the MQTT user, then give the file to the broker:
 
 ```
-docker run --rm -it -v "$PWD/mosquitto:/work" eclipse-mosquitto:2.0.18 \
+docker run --rm -it -v "$PWD/mosquitto:/work" eclipse-mosquitto:2.1.4-alpine \
   mosquitto_passwd -c /work/passwd tagtrail
 sudo chown 1883:1883 mosquitto/passwd
 ```
@@ -118,6 +119,24 @@ The fields are explained in [`mqtt-topics.md`](mqtt-topics.md). Press Ctrl+C to 
 
 `mosquitto_sub` is run through `docker compose exec mosquitto` because it is installed inside the broker's container,
 not on the host.
+
+Check that data reaches the database. The registry lists every device and tag that was stored, with the last time:
+
+```
+docker compose exec ingest python -m tagtrail.ingest --config /config/tags.yaml --show-registry
+```
+
+`docker compose ps` shows `ingest` as healthy while it is connected to the broker. That says nothing about InfluxDB: if
+the database cannot be reached, `docker compose logs ingest` shows `storage_unavailable`, and the messages wait in the
+broker until it is back.
+
+In Grafana, open Explore, choose the InfluxDB data source and run:
+
+```
+from(bucket: "telemetry")
+  |> range(start: -1h)
+  |> filter(fn: (r) => r._measurement == "reading" and r._field == "value")
+```
 
 To read the collector's recent log:
 
@@ -189,6 +208,12 @@ cd deploy
 docker compose up -d --build
 ```
 
+### From a version without the ingest service
+
+The same commands. Mosquitto changes from 2.0 to 2.1 and keeps its waiting messages in a new file
+(`mosquitto.sqlite3`); the old `mosquitto.db` is no longer read. That loses nothing that matters: before this version no
+service had messages waiting there. `.env`, `config/tags.yaml` and `passwd` stay as they are.
+
 ## Roll back
 
 ```
@@ -214,4 +239,7 @@ Go back to the newest version with `git checkout main`.
 - Modbus RTU through a USB-RS485 adapter needs the `devices` and `group_add` lines in the compose file
   (commented out) and has not been tested on hardware.
 - Updates are manual. Nothing restarts the stack when the repository changes.
-- Nothing checks InfluxDB or Grafana yet, because nothing writes to InfluxDB yet.
+- The ingest service uses the InfluxDB admin token from `.env`. A token that can only write to the one bucket would be
+  safer and is not set up yet.
+- InfluxDB keeps data for ever by default, so watch the disk. There is no backup routine yet.
+- While ingest or InfluxDB is down, the broker keeps up to 100,000 messages and then discards the newest ones.

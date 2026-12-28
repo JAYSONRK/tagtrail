@@ -116,6 +116,7 @@ class IngestConfig(_Strict):
 
     state_path: str = Field("data/ingest.sqlite3", min_length=1)
     max_event_ids: int = Field(100_000, ge=1)
+    registry_path: str = Field("data/registry.sqlite3", min_length=1)
 
 
 class SiteConfig(_Strict):

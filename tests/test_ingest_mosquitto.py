@@ -163,3 +163,32 @@ async def test_collector_to_ingest_through_a_broker_restart(tmp_path, broker, ca
     assert numbers(storage) == list(range(30))
     values = [r.readings[0].value for r in storage.telemetry]
     assert sorted(set(values)) == list(range(10, 30))  # a repeated reading is allowed
+
+
+async def test_ready_file_follows_the_connection(tmp_path, broker, caplog):  # noqa: F811
+    broker.start()
+    ready = tmp_path / "ready"
+    ready.touch()  # left over from a crash
+    seen = SeenEvents(tmp_path / "seen")
+    stop = asyncio.Event()
+    port = broker.port
+    broker.stop()
+    task = asyncio.create_task(
+        run_ingest(
+            MqttConfig(host="127.0.0.1", port=port),
+            "test",
+            MessageHandler("tagtrail/v1", MemoryStorage(), seen),
+            stop,
+            retry_min_s=0.1,
+            retry_max_s=0.2,
+            ready_file=ready,
+        )
+    )
+    await wait_until(lambda: not ready.exists())
+    broker.start()
+    await wait_until(ready.exists)
+    broker.stop()
+    await wait_until(lambda: not ready.exists())
+    stop.set()
+    await asyncio.wait_for(task, 5)
+    seen.close()

@@ -10,9 +10,11 @@ field device (Modbus)
       v
  MQTT broker (Mosquitto)                                            (in Compose)
       |
- ingest service  check, drop repeated events, hand to storage       (built, dry run only)
+ ingest service  check, drop repeated events, hand to storage       (built)
       |
- InfluxDB 2.x  ->  Grafana dashboards                               (in Compose, nothing writes yet)
+ InfluxDB 2.x                                                       (built)
+      |
+ Grafana         data source is set up, dashboards are not          (planned)
       |
  FastAPI: device registry, status, alarms, daily summaries          (planned)
 ```
@@ -44,7 +46,7 @@ field device (Modbus)
 - SQLite runs in WAL mode with `synchronous=FULL` (a stored message survives a power cut) and an exclusive lock, so a second collector cannot open the same file.
 - Counters are published on the retained `.../collector/buffer` topic (see `docs/mqtt-topics.md`).
 
-## Ingest service (built, no storage backend yet)
+## Ingest service (built)
 
 ```
  MQTT broker   keeps each message until it is acknowledged
@@ -53,21 +55,44 @@ field device (Modbus)
       |
    2. seen before? events only, by event_id      repeat -> count, acknowledge
       |
-   3. store        storage interface             fails -> wait and try again
-      |
-   4. remember     event_id, in a small SQLite file
+   3. store        InfluxDB                      down -> wait and try again
+      |                                          never accepted -> log + count, acknowledge
+   4. remember     event_id, in a small SQLite file; site/device/tag in the registry
       |
    5. acknowledge  the broker may now forget the message
 ```
 
-- `python -m tagtrail.ingest --config ... --dry-run` prints the checked records. Without `--dry-run` it refuses to start until a storage backend exists, because acknowledging a message without storing it would lose it. It is not in the Compose stacks yet.
+- `python -m tagtrail.ingest --config ...` stores in InfluxDB. The connection comes from the environment: `INFLUXDB_TOKEN` (required), `INFLUXDB_URL` (default `http://localhost:8086`), `INFLUXDB_ORG` (`tagtrail`) and `INFLUXDB_BUCKET` (`telemetry`). `--dry-run` only prints the records; it can miss messages while it is not connected.
 - **Acknowledge last.** The MQTT session is persistent and a message is acknowledged only after it is stored, so a crash, a restart or a storage outage means "delivered again", not "lost".
-- **Store first, remember second.** A crash between steps 3 and 4 can store an event twice, so a storage backend must also accept the same `event_id` twice without making a copy. The other order could lose the event.
+- **Store first, remember second.** A crash between steps 3 and 4 can store an event twice, so storage must accept the same event twice without making a copy (it does, see below). The other order could lose the event.
 - **One message at a time**, in order. While storage is down, messages wait in the broker.
 - The ids of the newest 100,000 events are kept (`ingest.max_event_ids`). If that file fails, events are stored anyway: a possible duplicate is better than a loss.
 - Readings are not checked for repeats: a repeated reading has the same site, device, tag and time, and overwrites itself.
-- The storage interface is `tagtrail.storage.Storage`: write telemetry, write an event, raise if it failed.
-- **Limits in the broker.** Mosquitto keeps at most 1,000 waiting messages per client by default and discards newer ones beyond that. It writes them to disk only every 30 minutes and at a normal stop, so killing the broker or a power cut can lose waiting messages. And it keeps nothing for a client it has never seen, so ingest must have connected once before the collector's messages count on it. The broker settings for this come with the storage backend.
+- The storage interface is `tagtrail.storage.Storage`: write telemetry, write an event, raise if it failed. `StorageRejected` means "never", anything else means "try again".
+- **The broker is a second buffer.** While ingest or InfluxDB is down, messages wait in Mosquitto. The broker files in this repository keep up to 100,000 messages (the Mosquitto default is 1,000) and write each one to disk (SQLite persistence, Mosquitto 2.1). Limits: beyond 100,000 the broker discards the newest messages, events too, and only its own statistics show it. In 7 tests that force-killed the broker in the middle of a fast stream, 6 lost nothing and 1 lost a single acknowledged message; a real power cut was not tested.
+- The broker keeps messages only for a client it knows, so in Compose the collector starts after ingest has subscribed.
+
+## Storage in InfluxDB (built)
+
+| Measurement | Tags (indexed) | Fields |
+|---|---|---|
+| `reading` | `site`, `device`, `tag` | `value` (always a decimal number; missing when there is none), `unit`, `quality`, `received_ms` |
+| `event` | `site`, `device`, `type` | `event_id`, `data` (JSON text), `received_ms` |
+
+- The time of a point is the source time (`ts`). `received_ms` is when the ingest service took the message.
+- **Repeats overwrite.** InfluxDB identifies a point by measurement, tags and time. The same reading twice is one point.
+- **Events in the same millisecond.** Two different events of one device and type could share a millisecond and overwrite each other. So the event time gets an offset below one millisecond, calculated from `event_id`: the same event always lands on the same point, and two different ones collide only by a one-in-a-million chance per pair. Cut the time to milliseconds to get the original `ts`.
+- `event_id` is a field, not a tag: each new tag value makes the database index grow for ever.
+- The backend uses the HTTP API with the Python standard library, so there is no extra dependency.
+- A wrong token or a missing bucket is treated as repairable: the service logs it and keeps trying, and the messages wait in the broker.
+
+## Registry (built)
+
+A SQLite file with every site, device and tag that ever sent something, its unit, and when it was first and last heard. It fills itself from the messages; nothing is configured twice. If the file cannot be written, data is stored anyway. To see it:
+
+```
+python -m tagtrail.ingest --config config/tags.yaml --show-registry
+```
 
 ## Simulator (built)
 
@@ -76,8 +101,8 @@ field device (Modbus)
 ## Planned pieces and the order they will be built
 
 1. ~~Disk-backed buffer in the collector (store-and-forward), with a size limit.~~ Built.
-2. ~~Ingest service~~ (built) and InfluxDB storage behind the storage interface; marking `stale` tags; broker queue settings.
-3. Device registry and health API.
+2. ~~Ingest service and InfluxDB storage behind a small storage interface.~~ Built. Still open: marking `stale` tags.
+3. ~~Device registry~~ (built) and health API.
 4. Alarm engine (limits with delay and hysteresis), notifications, daily summaries.
 5. Provisioned Grafana dashboards.
 6. MQTT authentication and TLS for anything beyond a local test.

@@ -1,7 +1,7 @@
 """What the ingest service hands over, and the small interface a storage backend implements.
 
-The InfluxDB backend is not built yet. `MemoryStorage` is for tests, `StdoutStorage` for
-`--dry-run`; neither keeps anything.
+The real backend is in `tagtrail.storage.influx`. `MemoryStorage` is for tests, `StdoutStorage`
+for `--dry-run`; neither keeps anything.
 """
 
 from __future__ import annotations
@@ -31,12 +31,18 @@ class EventRecord:
     received_at: datetime
 
 
+class StorageRejected(Exception):
+    """The storage will never accept this record, so trying again is pointless."""
+
+
 class Storage(Protocol):
     """Rules for a backend:
 
     - Return only when the data is safely stored. The message is acknowledged after that.
-    - Raise if it could not be stored. The same record is then offered again, for as long as
-      it takes, so use a timeout inside and never block for ever.
+    - Raise StorageRejected only if it can never be stored. The record is then counted, logged
+      and given up.
+    - Raise anything else if it could not be stored now. The same record is then offered again,
+      for as long as it takes, so use a timeout inside and never block for ever.
     - The same record can arrive twice, so writing it again must not create a second copy.
       For readings the key is (site, device, tag, ts), for events it is `event_id`.
     """

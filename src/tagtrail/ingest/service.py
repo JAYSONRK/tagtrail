@@ -13,13 +13,15 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 
 import aiomqtt
 
 from tagtrail.config import MqttConfig
 from tagtrail.ingest.dedupe import SeenEvents, SeenEventsError
 from tagtrail.ingest.messages import MessageError, parse_message, subscriptions
-from tagtrail.storage import EventRecord, Storage
+from tagtrail.storage import EventRecord, Storage, StorageRejected, TelemetryRecord
+from tagtrail.storage.registry import Registry, RegistryError
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +38,7 @@ class IngestStats:
     events: int = 0  # events stored
     duplicates: int = 0  # repeated events, not stored again
     rejected: int = 0  # messages that break the documented format
+    storage_rejected: int = 0  # correct messages that storage will never accept
 
 
 class MessageHandler:
@@ -47,6 +50,7 @@ class MessageHandler:
         storage: Storage,
         seen: SeenEvents,
         *,
+        registry: Registry | None = None,
         retry_min_s: float = 1.0,
         retry_max_s: float = 30.0,
         clock: Callable[[], datetime] = _utcnow,
@@ -54,6 +58,7 @@ class MessageHandler:
         self._prefix = prefix
         self._storage = storage
         self._seen = seen
+        self._registry = registry
         self._retry_min_s = retry_min_s
         self._retry_max_s = retry_max_s
         self._clock = clock
@@ -74,10 +79,26 @@ class MessageHandler:
                 self.stats.rejected,
             )
             return True
+        try:
+            return await self._handle_record(topic, record, stop)
+        except StorageRejected as exc:
+            self.stats.storage_rejected += 1
+            log.error(
+                "record_refused_by_storage topic=%r reason=%s refused_total=%d",
+                topic,
+                exc,
+                self.stats.storage_rejected,
+            )
+            return True
+
+    async def _handle_record(
+        self, topic: str, record: TelemetryRecord | EventRecord, stop: asyncio.Event
+    ) -> bool:
         if not isinstance(record, EventRecord):
             if not await self._store(lambda: self._storage.write_telemetry(record), stop):
                 return False
             self.stats.telemetry += 1
+            await self._register(record)
             return True
         event_id = record.event.event_id
         if await self._is_duplicate(event_id):
@@ -90,6 +111,7 @@ class MessageHandler:
             return False
         self.stats.events += 1
         await self._remember(event_id)
+        await self._register(record)
         return True
 
     async def _store(self, write: Callable[[], Awaitable[None]], stop: asyncio.Event) -> bool:
@@ -99,6 +121,8 @@ class MessageHandler:
         while True:
             try:
                 await write()
+            except StorageRejected:
+                raise
             except Exception as exc:  # noqa: BLE001 - whatever went wrong, the data must not be lost
                 if not failed:
                     log.error("storage_unavailable error=%s: %s", type(exc).__name__, exc)
@@ -126,6 +150,15 @@ class MessageHandler:
         except SeenEventsError as exc:
             log.error("dedupe_unavailable error=%s", exc)
 
+    async def _register(self, record: TelemetryRecord | EventRecord) -> None:
+        """The data is already safe, and the next message repeats this: never hold up for it."""
+        if self._registry is None:
+            return
+        try:
+            await asyncio.to_thread(self._registry.note, record)
+        except RegistryError as exc:
+            log.error("registry_unavailable error=%s", exc)
+
 
 async def run_ingest(
     mqtt: MqttConfig,
@@ -136,6 +169,7 @@ async def run_ingest(
     username: str | None = None,
     password: str | None = None,
     persistent: bool = True,
+    ready_file: Path | None = None,
     retry_min_s: float = 1.0,
     retry_max_s: float = 30.0,
     stats_interval_s: float = 60.0,
@@ -144,10 +178,14 @@ async def run_ingest(
 
     `persistent=False` (dry run) uses a throwaway session, so it takes nothing away from the
     real service.
+
+    `ready_file` exists while the service is subscribed. The Compose files use it as a health
+    check, so the collector starts only once the broker keeps messages for us.
     """
     reporter = asyncio.create_task(_report(handler, stop, stats_interval_s))
     delay = retry_min_s
     outage_logged = False
+    _set_ready(ready_file, False)
     try:
         while not stop.is_set():
             client = aiomqtt.Client(
@@ -164,11 +202,13 @@ async def run_ingest(
             try:
                 async with client:
                     await _subscribe(client, subscriptions(mqtt.topic_prefix, site_id))
+                    _set_ready(ready_file, True)
                     log.info("ingest_connected host=%s port=%s", mqtt.host, mqtt.port)
                     delay = retry_min_s
                     outage_logged = False
                     await _consume(client, handler, stop)
             except (aiomqtt.MqttError, OSError) as exc:
+                _set_ready(ready_file, False)
                 if not outage_logged:
                     log.warning("mqtt_unavailable error=%s", exc)
                     outage_logged = True
@@ -176,6 +216,7 @@ async def run_ingest(
                     break
                 delay = min(delay * 2, retry_max_s)
     finally:
+        _set_ready(ready_file, False)
         reporter.cancel()
         await asyncio.gather(reporter, return_exceptions=True)
         log.info("ingest_stats %s", asdict(handler.stats))
@@ -216,6 +257,18 @@ def _use_manual_ack(client: aiomqtt.Client) -> None:
 def _ack(client: aiomqtt.Client, message: aiomqtt.Message) -> None:
     # If the connection is gone this does nothing, and the broker delivers the message again.
     client._client.ack(message.mid, message.qos)
+
+
+def _set_ready(path: Path | None, ready: bool) -> None:
+    if path is None:
+        return
+    try:
+        if ready:
+            path.touch()
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        log.error("ready_file_error error=%s", exc)
 
 
 async def _report(handler: MessageHandler, stop: asyncio.Event, interval_s: float) -> None:

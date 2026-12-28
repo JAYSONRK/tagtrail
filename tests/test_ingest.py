@@ -12,7 +12,14 @@ from tagtrail.ingest.__main__ import main
 from tagtrail.ingest.dedupe import SeenEvents, SeenEventsError
 from tagtrail.ingest.messages import MessageError, parse_message
 from tagtrail.ingest.service import MessageHandler
-from tagtrail.storage import EventRecord, MemoryStorage, StdoutStorage, TelemetryRecord
+from tagtrail.storage import (
+    EventRecord,
+    MemoryStorage,
+    StdoutStorage,
+    StorageRejected,
+    TelemetryRecord,
+)
+from tagtrail.storage.registry import Registry
 
 PREFIX = "tagtrail/v1"
 TS = datetime(2026, 12, 28, 10, 0, 0, 123000, tzinfo=timezone.utc)
@@ -227,12 +234,38 @@ async def test_broken_id_file_gives_a_possible_duplicate_never_a_loss(seen, capl
     assert "dedupe_unavailable" in caplog.text
 
 
+async def test_record_storage_will_never_accept_is_counted_and_passed_over(seen, caplog):
+    class Picky(MemoryStorage):
+        async def write_event(self, record):
+            raise StorageRejected("InfluxDB answered 422")
+
+    storage = Picky()
+    h = handler(storage, seen)
+    assert await h.handle(E_TOPIC, event(), asyncio.Event()) is True
+    assert await h.handle(T_TOPIC, telemetry(), asyncio.Event()) is True  # not blocked
+    assert (h.stats.storage_rejected, h.stats.events, h.stats.telemetry) == (1, 0, 1)
+    assert "record_refused_by_storage" in caplog.text
+
+
+async def test_registry_is_filled_and_its_failure_never_blocks(seen, tmp_path, caplog):
+    registry = Registry(tmp_path / "r")
+    storage = MemoryStorage()
+    h = MessageHandler(PREFIX, storage, seen, registry=registry)
+    assert await h.handle(T_TOPIC, telemetry(), asyncio.Event()) is True
+    assert [e.tag for e in registry.entries()] == [None, "t", "u"]
+    registry._conn.execute("DROP TABLE devices")
+    assert await h.handle(E_TOPIC, event(), asyncio.Event()) is True
+    assert len(storage.events) == 1 and "registry_unavailable" in caplog.text
+    registry.close()
+
+
 # -- command line -----------------------------------------------------------------------------
 
 
-def test_refuses_to_run_without_a_storage_backend(capsys):
+def test_refuses_to_run_without_a_database_token(capsys, monkeypatch):
+    monkeypatch.delenv("INFLUXDB_TOKEN", raising=False)
     assert main(["--config", "config/tags.example.yaml"]) == 2
-    assert "--dry-run" in capsys.readouterr().err
+    assert "INFLUXDB_TOKEN" in capsys.readouterr().err
 
 
 async def test_stdout_storage_prints_one_line_each(capsys):

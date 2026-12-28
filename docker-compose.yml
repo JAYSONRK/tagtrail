@@ -11,7 +11,7 @@ name: tagtrail
 
 services:
   mosquitto:
-    image: eclipse-mosquitto:2.0.18
+    image: eclipse-mosquitto:2.1.4-alpine
     restart: unless-stopped
     ports:
       - "127.0.0.1:1883:1883"
@@ -68,12 +68,39 @@ services:
     expose:
       - "5020"
 
+  ingest:
+    build: .
+    restart: unless-stopped
+    command: ["python", "-m", "tagtrail.ingest", "--config", "/config/tags.yaml", "--ready-file", "/tmp/ingest-ready"]
+    depends_on:
+      - mosquitto
+    environment:
+      TAGTRAIL_MQTT_USERNAME: ${TAGTRAIL_MQTT_USERNAME:-}
+      TAGTRAIL_MQTT_PASSWORD: ${TAGTRAIL_MQTT_PASSWORD:-}
+      INFLUXDB_URL: http://influxdb:8086
+      INFLUXDB_ORG: ${INFLUXDB_ORG:-tagtrail}
+      INFLUXDB_BUCKET: ${INFLUXDB_BUCKET:-telemetry}
+      INFLUXDB_TOKEN: ${INFLUXDB_TOKEN:?set INFLUXDB_TOKEN in .env}
+    volumes:
+      - ./config/tags.compose.yaml:/config/tags.yaml:ro
+      - ingest-data:/app/data # ids of stored events, and the registry
+    healthcheck: # healthy = subscribed at the broker
+      test: ["CMD", "test", "-f", "/tmp/ingest-ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+
   collector:
     build: .
     restart: unless-stopped
     depends_on:
-      - mosquitto
-      - simulator
+      mosquitto:
+        condition: service_started
+      simulator:
+        condition: service_started
+      ingest: # subscribed first, or the broker would not keep the collector's first messages
+        condition: service_healthy
     environment:
       TAGTRAIL_MQTT_USERNAME: ${TAGTRAIL_MQTT_USERNAME:-}
       TAGTRAIL_MQTT_PASSWORD: ${TAGTRAIL_MQTT_PASSWORD:-}
@@ -83,6 +110,7 @@ services:
 
 volumes:
   collector-data:
+  ingest-data:
   mosquitto-data:
   influxdb-data:
   influxdb-config:

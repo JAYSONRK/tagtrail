@@ -21,7 +21,7 @@ x-logging: &default-logging
 
 services:
   mosquitto:
-    image: eclipse-mosquitto:2.0.18
+    image: eclipse-mosquitto:2.1.4-alpine
     restart: unless-stopped
     logging: *default-logging
     # No ports are published: the collector and other containers reach the broker as mosquitto:1883.
@@ -82,6 +82,44 @@ services:
       - ../grafana/provisioning:/etc/grafana/provisioning:ro
       - grafana-data:/var/lib/grafana
 
+  # Broker -> InfluxDB. It does not wait for InfluxDB to start: it keeps trying by itself, and
+  # the messages wait in the broker.
+  ingest:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: tagtrail-collector:local # the same image as the collector
+    command: ["python", "-m", "tagtrail.ingest", "--config", "/config/tags.yaml", "--ready-file", "/tmp/ingest-ready"]
+    restart: unless-stopped
+    logging: *default-logging
+    init: true
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    environment:
+      TAGTRAIL_MQTT_USERNAME: ${TAGTRAIL_MQTT_USERNAME:?set TAGTRAIL_MQTT_USERNAME in .env}
+      TAGTRAIL_MQTT_PASSWORD: ${TAGTRAIL_MQTT_PASSWORD:?set TAGTRAIL_MQTT_PASSWORD in .env}
+      INFLUXDB_URL: http://influxdb:8086
+      INFLUXDB_ORG: ${INFLUXDB_ORG:-tagtrail}
+      INFLUXDB_BUCKET: ${INFLUXDB_BUCKET:-telemetry}
+      INFLUXDB_TOKEN: ${INFLUXDB_TOKEN:?set INFLUXDB_TOKEN in .env}
+    volumes:
+      - ./config/tags.yaml:/config/tags.yaml:ro
+      - ingest-data:/app/data # ids of stored events, and the registry
+    healthcheck: # healthy = subscribed at the broker
+      test: ["CMD", "test", "-f", "/tmp/ingest-ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
   collector:
     # Built on the host from the repository root. To roll back: `git checkout <older commit>` and
     # run `docker compose up -d --build` again.
@@ -94,6 +132,8 @@ services:
     init: true
     depends_on:
       mosquitto:
+        condition: service_healthy
+      ingest: # subscribed first, or the broker would not keep the collector's first messages
         condition: service_healthy
     environment:
       TAGTRAIL_MQTT_USERNAME: ${TAGTRAIL_MQTT_USERNAME:?set TAGTRAIL_MQTT_USERNAME in .env}
@@ -118,6 +158,7 @@ services:
 
 volumes:
   collector-data:
+  ingest-data:
   mosquitto-data:
   influxdb-data:
   influxdb-config:
