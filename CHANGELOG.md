@@ -28,7 +28,10 @@ All notable changes are listed here. The topic, payload and config formats are d
 ### Changed
 - Mosquitto 2.0.18 -> 2.1.4 in both Compose files. It now keeps up to 100,000 waiting messages (before: 1,000) and writes each one to disk at once with its SQLite persistence.
 - Deployment docs: results of the first long run on a Raspberry Pi 5 (the stack kept running; the simulated device was missing for most or all of it). Updating now includes recreating Grafana when its files change. The simulator moves to a git-ignored `deploy/docker-compose.override.yml`.
+- Deployment guide rewritten for a first installation: what you should see after each step, how to write and check `tags.yaml`, how to verify that an update really runs, how to open Grafana from another computer, and a table of common problems.
 
 ### Fixed
+- Dashboard, "Latest values": as soon as one tag had no unit, units could appear next to the wrong tags (InfluxDB's `sort()` loses empty strings). A tag without a unit now shows `-`, in the trend legends too. Stored data was never wrong.
+- Dashboard, "Latest values": a failed reading could be shown as 0. It now has no value.
 - Disk buffer: when a write failed while the readings buffer was full (for example a full disk), the counters reported a dropped reading that was still stored. A failed write now changes nothing except the `refused` counter.
 - Disk buffer: the `dropped` and `refused` totals are kept in the buffer file and survive a collector restart. Existing buffer files get the new table automatically.

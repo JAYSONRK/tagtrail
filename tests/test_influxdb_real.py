@@ -6,10 +6,12 @@ Skipped unless TAGTRAIL_TEST_INFLUXDB_URL and TAGTRAIL_TEST_INFLUXDB_TOKEN are s
 
 import csv
 import io
+import json
 import os
 import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -37,6 +39,10 @@ def query(site: str, measurement: str) -> list[dict[str, str]]:
         f'|> filter(fn: (r) => r._measurement == "{measurement}" and r.site == "{site}") '
         '|> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value") |> group()'
     )
+    return run(flux)
+
+
+def run(flux: str) -> list[dict[str, str]]:
     request = urllib.request.Request(
         f"{URL}/api/v2/query?org=tagtrail",
         data=flux.encode(),
@@ -108,3 +114,44 @@ async def test_buffer_report_repeat_overwrites(site, storage):
         "2",
         "1",
     )
+
+
+async def test_latest_values_panel_shows_each_tag_with_its_own_unit_and_value(storage, site):
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    good, failed = Quality.GOOD, Quality.COMM_FAIL
+    tags = [
+        # device, tag, seconds ago, value, unit, quality
+        ("meter", "energy_kwh", 1, 1650.0, "kWh", good),
+        ("meter", "power_factor", 1, 0.97, "", good),
+        ("meter", "power_w", 1, 313.0, "W", good),
+        ("meter", "voltage_v", 1, 238.0, "V", good),
+        ("panel", "motor_temp", 30, 62.0, "degC", good),
+        ("panel", "motor_temp", 1, None, "degC", failed),
+        ("panel", "run_hours", 1, 5.0, "h", good),
+    ]
+    for device, tag, age, value, unit, quality in tags:
+        ts = now - timedelta(seconds=age)
+        reading = Reading(tag, value, unit, quality)
+        await storage.write_telemetry(TelemetryRecord(site, device, ts, ts, (reading,)))
+
+    path = Path(__file__).parent.parent / "grafana/provisioning/dashboards/tagtrail-overview.json"
+    panels = json.loads(path.read_text(encoding="utf-8"))["panels"]
+    flux = next(p for p in panels if p["title"] == "Latest values")["targets"][0]["query"]
+    for name, text in {
+        "v.defaultBucket": '"telemetry"',
+        "${site}": site,
+        "${device:regex}": ".*",
+        "${tag:regex}": ".*",
+        "${stale_after}": "3m",
+    }.items():
+        flux = flux.replace(name, text)
+    rows = run(flux)
+
+    assert [(r["device"], r["tag"], r["value"], r["unit"], r["status"]) for r in rows] == [
+        ("meter", "energy_kwh", "1650", "kWh", "good"),
+        ("meter", "power_factor", "0.97", "-", "good"),
+        ("meter", "power_w", "313", "W", "good"),
+        ("meter", "voltage_v", "238", "V", "good"),
+        ("panel", "motor_temp", "", "degC", "comm_fail"),  # no value, and never a zero
+        ("panel", "run_hours", "5", "h", "good"),
+    ]

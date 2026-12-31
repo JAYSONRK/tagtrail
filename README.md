@@ -48,7 +48,7 @@ Design rules:
 | Modbus simulator with fault injection | built |
 | Docker Compose stacks (development and production on a Linux host) | production stack run on a Raspberry Pi 5 (arm64) with the simulator, readings shown with quality `good`; a real device and a long run with good readings are not yet proven; the development stack has run in a sandbox only |
 | Modbus RTU (serial) | written, not tested on hardware |
-| HTTP JSON devices (for example energy meters with a status page) | built, tested against a fake device in a sandbox, not yet with a real one |
+| HTTP JSON devices (for example energy meters with a status page) | built, tested against a fake device in a sandbox; read one real energy meter on a Raspberry Pi 5 for a short time |
 | Ingest service: checks messages, drops repeated events | built, tested against Mosquitto in a sandbox (database down, restarts, broker force-killed) |
 | InfluxDB storage, registry of sites, devices and tags | built, tested against InfluxDB 2.7 in a sandbox; runs on a Raspberry Pi 5: 24 hours without a crash or a rejected message, but with the simulated device missing for most or all of that time |
 | Grafana dashboard (latest values, trends, quality, events, buffer), loaded from files | built, runs on a Raspberry Pi 5 with the simulator |
@@ -143,7 +143,7 @@ The full reference is in [`docs/tag-config.md`](docs/tag-config.md), and a compl
 - **The broker's waiting list has a limit.** While the ingest service or the database is down, Mosquitto keeps up to 100,000 messages on disk, then discards the newest ones, events too. See `docs/architecture.md`.
 - **No alarms or reports yet.** The dashboard shows a problem only to someone who looks at it.
 - **Modbus RTU (serial) is untested** on real hardware.
-- **HTTP JSON devices are untested with a real device.** Devices that need a login are not supported.
+- **HTTP JSON has been used with one real meter only**, and for a short time. Devices that need a login are not supported.
 - **The Compose stacks have had little testing.** The production stack was run on one Raspberry Pi 5 with the simulator, from the device to the dashboard; a real device and a long run with good readings are not proven. The development stack has run only in a sandbox.
 - Each Modbus tag is read with its own request; grouped reads come later.
 - The development MQTT broker has no authentication or TLS. Do not expose it beyond your own computer. The production stack requires a password but also has no TLS, so keep its port unpublished.

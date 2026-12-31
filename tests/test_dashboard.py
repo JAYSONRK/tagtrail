@@ -50,6 +50,17 @@ def test_queries_name_only_what_is_stored_and_no_fixed_bucket():
             assert not re.search(r'r\.(site|device|tag) == "[^$]', query)
 
 
+def test_a_missing_unit_is_never_sorted_as_an_empty_string():
+    # InfluxDB's sort() then shows units next to the wrong tags (seen with a real energy meter).
+    dashboard, _ = load(PROVISIONING / "dashboards" / "tagtrail-overview.json")
+    queries = [t["query"] for p in dashboard["panels"] for t in p.get("targets", [])]
+    shown = [q for q in queries if re.search(r'keep\(columns: \[[^]]*"unit"', q)]
+    assert len(shown) == 2  # latest values, trends
+    for query in shown:
+        replaced = query.index('if r.unit == "" then "-"')
+        assert query.index("sort(columns:") > replaced
+
+
 def test_every_quality_the_collector_sends_has_its_own_colour():
     dashboard, _ = load(PROVISIONING / "dashboards" / "tagtrail-overview.json")
     table = next(p for p in dashboard["panels"] if p["title"] == "Latest values")
