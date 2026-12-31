@@ -13,7 +13,7 @@ Most sensor-logging examples poll a device, write a number to a database, and st
 ## How it works
 
 ```
-field device (Modbus)
+field device (Modbus, HTTP JSON)
       |
  collector     poll, decode, scale, grade quality, deadband          built
       |
@@ -30,7 +30,7 @@ field device (Modbus)
 
 Design rules:
 
-- **Read-only towards devices.** The collector only uses Modbus read functions. It never writes a register or a coil.
+- **Read-only towards devices.** For Modbus the collector only uses read functions: it never writes a register or a coil. For HTTP devices it only sends `GET` and refuses URLs with parameters.
 - **Honest values.** Every reading has a quality: `good`, `out_of_range` or `comm_fail`. A failed read has the value `null`.
 - **Report on change, prove you are alive.** A tag is published when it moves more than its deadband, when its quality changes, or when its heartbeat interval passes, so "nothing changed" can be told apart from "the collector is gone".
 - **Everything is testable without hardware.** A built-in Modbus simulator with fault injection runs the tests and the demo.
@@ -48,6 +48,7 @@ Design rules:
 | Modbus simulator with fault injection | built |
 | Docker Compose stacks (development and production on a Linux host) | production stack run on a Raspberry Pi 5 (arm64) with the simulator, readings shown with quality `good`; a real device and a long run with good readings are not yet proven; the development stack has run in a sandbox only |
 | Modbus RTU (serial) | written, not tested on hardware |
+| HTTP JSON devices (for example energy meters with a status page) | built, tested against a fake device in a sandbox, not yet with a real one |
 | Ingest service: checks messages, drops repeated events | built, tested against Mosquitto in a sandbox (database down, restarts, broker force-killed) |
 | InfluxDB storage, registry of sites, devices and tags | built, tested against InfluxDB 2.7 in a sandbox; runs on a Raspberry Pi 5: 24 hours without a crash or a rejected message, but with the simulated device missing for most or all of that time |
 | Grafana dashboard (latest values, trends, quality, events, buffer), loaded from files | built, runs on a Raspberry Pi 5 with the simulator |
@@ -130,11 +131,11 @@ devices:
         deadband: 0.5
 ```
 
-The full reference is in [`docs/tag-config.md`](docs/tag-config.md), and a complete working example is [`config/tags.example.yaml`](config/tags.example.yaml). Passwords are never stored in the file: set `TAGTRAIL_MQTT_USERNAME` and `TAGTRAIL_MQTT_PASSWORD` in the environment.
+The full reference is in [`docs/tag-config.md`](docs/tag-config.md), and a complete working example is [`config/tags.example.yaml`](config/tags.example.yaml). A device that answers with JSON over HTTP uses `protocol: http_json`; see [`config/tags.http-json.example.yaml`](config/tags.http-json.example.yaml). Passwords are never stored in the file: set `TAGTRAIL_MQTT_USERNAME` and `TAGTRAIL_MQTT_PASSWORD` in the environment.
 
 ## Run it on a Raspberry Pi, mini PC or server
 
-[`deploy/docker-compose.yml`](deploy/docker-compose.yml) is a production stack with an authenticated broker and nothing exposed to the network by default. It runs on any 64-bit Linux host (amd64 or arm64; 32-bit is not supported). You clone the repository on the host and start it with Docker Compose by hand; the steps are in [`docs/deployment.md`](docs/deployment.md). This is a draft: it has been run on one Raspberry Pi 5 with the simulator, but not yet with a real Modbus device or for a long time with good readings.
+[`deploy/docker-compose.yml`](deploy/docker-compose.yml) is a production stack with an authenticated broker and nothing exposed to the network by default. It runs on any 64-bit Linux host (amd64 or arm64; 32-bit is not supported). You clone the repository on the host and start it with Docker Compose by hand; the steps are in [`docs/deployment.md`](docs/deployment.md). This is a draft: it has been run on one Raspberry Pi 5 with the simulator, but not yet with a real device or for a long time with good readings.
 
 ## Known limitations
 
@@ -142,8 +143,9 @@ The full reference is in [`docs/tag-config.md`](docs/tag-config.md), and a compl
 - **The broker's waiting list has a limit.** While the ingest service or the database is down, Mosquitto keeps up to 100,000 messages on disk, then discards the newest ones, events too. See `docs/architecture.md`.
 - **No alarms or reports yet.** The dashboard shows a problem only to someone who looks at it.
 - **Modbus RTU (serial) is untested** on real hardware.
-- **The Compose stacks have had little testing.** The production stack was run on one Raspberry Pi 5 with the simulator, from the device to the dashboard; a real Modbus device and a long run with good readings are not proven. The development stack has run only in a sandbox.
-- Each tag is read with its own request; grouped reads come later.
+- **HTTP JSON devices are untested with a real device.** Devices that need a login are not supported.
+- **The Compose stacks have had little testing.** The production stack was run on one Raspberry Pi 5 with the simulator, from the device to the dashboard; a real device and a long run with good readings are not proven. The development stack has run only in a sandbox.
+- Each Modbus tag is read with its own request; grouped reads come later.
 - The development MQTT broker has no authentication or TLS. Do not expose it beyond your own computer. The production stack requires a password but also has no TLS, so keep its port unpublished.
 - The topic, payload and config formats are drafts until `v0.1.0`.
 

@@ -48,7 +48,7 @@ Three files are created by hand in `deploy/`. They are git-ignored and never lea
 | File | What it is |
 |------|------------|
 | `deploy/.env` | passwords and token (start from `deploy/.env.example`) |
-| `deploy/config/tags.yaml` | the real site config: devices, addresses, tags (start from `config/tags.example.yaml`) |
+| `deploy/config/tags.yaml` | the real site config: devices, addresses, tags (start from `config/tags.example.yaml`; `config/tags.http-json.example.yaml` shows an HTTP JSON device) |
 | `deploy/mosquitto/passwd` | the MQTT users |
 
 Device lists and register maps of real equipment belong in `deploy/config/tags.yaml` on the host only, never in
@@ -112,7 +112,7 @@ docker compose exec mosquitto sh -c 'mosquitto_sub -h 127.0.0.1 -u "$MQTT_USER" 
 
 You should see the retained collector status `online`, the buffer counters and telemetry messages. A status of
 `online` shows that the image runs, the config is valid and the MQTT login works; it does not show that the
-Modbus devices answer. Look at the readings and their `quality` for that: a device that does not answer gives
+devices answer. Look at the readings and their `quality` for that: a device that does not answer gives
 `comm_fail` with a `null` value.
 
 Check the disk buffer too. Replace `<site>` with the `site_id` from `config/tags.yaml`:
@@ -219,6 +219,27 @@ docker compose restart collector
 If the simulator is gone but `tags.yaml` still points to it, the collector logs `Name or service not known` and every
 tag becomes `comm_fail`. The rest of the stack looks healthy, so check the dashboard before you start a long run.
 
+## Add an HTTP JSON device
+
+For a meter or gateway that answers a web request with JSON. This has been tested with a fake device only.
+
+1. On the host, check that the device can be reached and look at its answer:
+
+   ```
+   curl -m 5 http://<device address>/status
+   ```
+
+   If this fails on the host, the collector cannot reach the device either. Use a page that only shows values
+   (see [`tag-config.md`](tag-config.md#http-json-devices)).
+2. Copy the device block from `config/tags.http-json.example.yaml` into `deploy/config/tags.yaml`, under `devices:`. Set
+   `id`, `url` and the paths. The real address stays in this file, which Git ignores.
+3. Restart the collector, which reads the file only when it starts, then look at the log and the dashboard:
+
+   ```
+   docker compose restart collector
+   docker compose logs --since 1m collector
+   ```
+
 ## Update
 
 ```
@@ -248,6 +269,12 @@ The same commands, including the one for Grafana: without it the dashboard does 
 token (above). The buffer counters start on the day of the update, because
 they were not stored before.
 
+### From a version without HTTP JSON devices
+
+The same commands. `config/tags.yaml` stays valid as it is. Update first and add an `http_json` device afterwards: an
+older version refuses to start with a config file that contains one. For the same reason, take the device out of
+`tags.yaml` before you roll back to an older version.
+
 ## Roll back
 
 ```
@@ -270,6 +297,8 @@ Go back to the newest version with `git checkout main`.
 - One host, no redundancy.
 - On a Raspberry Pi, an SD card wears out under database writes: use an SSD for the Docker data. Mini PCs and
   servers with an SSD do not need this step.
+- HTTP JSON devices have been tested with a fake device in a sandbox only, not on the Raspberry Pi and not with a real
+  device.
 - Modbus RTU through a USB-RS485 adapter needs the `devices` and `group_add` lines in the compose file
   (commented out) and has not been tested on hardware.
 - Updates are manual. Nothing restarts the stack when the repository changes.

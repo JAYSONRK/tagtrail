@@ -1,4 +1,4 @@
-"""Polls Modbus devices and publishes readings. Read-only: nothing is ever written to a device."""
+"""Polls devices and publishes readings. Read-only: nothing is ever written to a device."""
 
 from __future__ import annotations
 
@@ -8,11 +8,13 @@ import logging
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
+from typing import Any
 
 from pymodbus.client import AsyncModbusSerialClient, AsyncModbusTcpClient
 from pymodbus.exceptions import ModbusException
 
 from tagtrail.collector.events import DEVICE_REACHABLE, DEVICE_UNREACHABLE, EventPublisher
+from tagtrail.collector.http_json import HttpJsonSource, SourceError, SourceUnreachable, read_tag
 from tagtrail.collector.logic import (
     DeadbandFilter,
     Reading,
@@ -162,7 +164,7 @@ class DevicePoller:
         return ok
 
     async def _read_registers(self, tag: TagConfig) -> list[int]:
-        assert self._client is not None
+        assert self._client is not None and tag.address is not None
         read = (
             self._client.read_holding_registers
             if tag.register_type is RegisterType.HOLDING
@@ -232,6 +234,42 @@ class DevicePoller:
             log.info("read_recovered device=%s tag=%s", self.device.id, tag)
 
 
+class HttpJsonPoller(DevicePoller):
+    """Same life cycle as a Modbus device; only the reading differs. One request serves all tags."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._source = HttpJsonSource(self.device)
+
+    async def poll_once(self) -> list[Reading]:
+        try:
+            document = await self._source.fetch()
+        except SourceUnreachable as exc:
+            self._set_reachable(False, str(exc))
+            return [comm_fail_reading(tag) for tag in self.device.tags]
+        except SourceError as exc:  # it answered, but not with anything usable
+            self._set_reachable(True, "")
+            return [self._failed(tag, exc) for tag in self.device.tags]
+        self._set_reachable(True, "")
+        readings = []
+        for tag in self.device.tags:
+            try:
+                reading = read_tag(tag, document)
+            except SourceError as exc:
+                reading = self._failed(tag, exc)
+            else:
+                self._note_recovery(tag.name)
+            readings.append(reading)
+        return readings
+
+    def _failed(self, tag: TagConfig, exc: Exception) -> Reading:
+        self._note_failure(tag.name, exc)
+        return comm_fail_reading(tag)
+
+    async def close(self) -> None:
+        self._source.close()
+
+
 async def _run_supervised(poller: DevicePoller, stop: asyncio.Event) -> None:
     """Keep one device's poller alive: an unexpected error restarts it, others are unaffected."""
     while not stop.is_set():
@@ -245,13 +283,22 @@ async def _run_supervised(poller: DevicePoller, stop: asyncio.Event) -> None:
                 pass
 
 
+_POLLERS: dict[str, type[DevicePoller]] = {
+    "modbus_tcp": DevicePoller,
+    "modbus_rtu": DevicePoller,
+    "http_json": HttpJsonPoller,
+}
+
+
 async def run_collector(site: SiteConfig, sink: Sink, stop: asyncio.Event) -> None:
     """Run one poller per device until `stop` is set."""
     await sink.start()
     try:
         events = EventPublisher(site.site_id, sink, site.mqtt.topic_prefix)
         pollers = [
-            DevicePoller(site.site_id, device, sink, site.mqtt.topic_prefix, events=events)
+            _POLLERS[device.protocol](
+                site.site_id, device, sink, site.mqtt.topic_prefix, events=events
+            )
             for device in site.devices
         ]
         await asyncio.gather(*(_run_supervised(p, stop) for p in pollers))

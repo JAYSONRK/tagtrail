@@ -47,7 +47,7 @@ The receive time is added by the ingest service when it stores the reading, so t
 |---|---|
 | `good` | Read successfully and inside the configured range. |
 | `out_of_range` | Read successfully but outside `eng_min` / `eng_max`, or not a finite number. The value is kept as read (`null` if it is not finite). |
-| `comm_fail` | The device could not be read: unreachable, timeout, an error answer, or undecodable data. `value` is `null`. |
+| `comm_fail` | The device could not be read: unreachable, timeout, an error answer, undecodable data, or a value that the device itself marks as not valid. `value` is `null`. |
 | `stale` | Reserved, never sent. The dashboard shows it for a tag whose newest reading is too old. |
 
 ## Event payload (draft)

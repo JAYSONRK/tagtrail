@@ -32,6 +32,11 @@ def test_shipped_configs_are_valid(name):
     assert len(site.devices[0].tags) == 6
 
 
+def test_http_json_example_is_valid():
+    site = load_site_config(CONFIG_DIR / "tags.http-json.example.yaml")
+    assert [d.protocol for d in site.devices] == ["http_json"]
+
+
 def test_minimal_config_gets_defaults(tmp_path):
     site = load_site_config(write(tmp_path, VALID))
     device = site.devices[0]

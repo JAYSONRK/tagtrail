@@ -1,0 +1,55 @@
+# Example: an energy meter that answers http://<address>/status with JSON.
+# The paths fit a Shelly EM (first generation). The address is a placeholder.
+# Open the URL in a browser first and compare the paths with what your own device answers.
+# Use a page that only shows values: on many devices a GET to another page changes something.
+
+config_version: 1
+site_id: demo-site
+
+mqtt:
+  host: localhost
+  port: 1883
+
+devices:
+  - id: energy-meter
+    protocol: http_json
+    url: http://192.0.2.20/status
+    poll_interval_s: 10
+    timeout_s: 3
+    retries: 1
+    heartbeat_s: 60
+    tags:
+      - name: power
+        path: emeters[0].power
+        valid_path: emeters[0].is_valid
+        unit: W
+        deadband: 5
+
+      - name: reactive_power
+        path: emeters[0].reactive
+        valid_path: emeters[0].is_valid
+        unit: var
+        deadband: 5
+
+      - name: power_factor
+        path: emeters[0].pf
+        valid_path: emeters[0].is_valid
+        eng_min: -1
+        eng_max: 1
+        deadband: 0.02
+
+      - name: supply_voltage
+        path: emeters[0].voltage
+        valid_path: emeters[0].is_valid
+        unit: V
+        eng_min: 0
+        eng_max: 300
+        deadband: 1
+
+      - name: energy
+        path: emeters[0].total # in Wh; compare with the device's own app
+        valid_path: emeters[0].is_valid
+        scale: 0.001
+        unit: kWh
+        eng_min: 0
+        deadband: 0.01

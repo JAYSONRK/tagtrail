@@ -3,7 +3,7 @@
 tagtrail is a small data historian. This page describes what exists today and what is planned. Anything marked *planned* is not built yet.
 
 ```
-field device (Modbus)
+field device (Modbus, HTTP JSON)
       |
  collector      poll, decode, scale, grade quality, deadband        (built)
       |         disk buffer for offline periods                     (built)
@@ -22,8 +22,9 @@ field device (Modbus)
 ## Collector (built)
 
 - One asynchronous poller per device, on a fixed interval. A slow device does not delay the others, and a crashed poller restarts after a short pause without stopping the rest.
-- **Read-only.** Only Modbus read function codes are used. Nothing is ever written to a device.
-- Each tag is read with its own request (grouped reads are planned).
+- **Read-only.** For Modbus only read function codes are used. For HTTP devices only `GET` is used, and a URL with parameters is refused, because many devices take commands that way.
+- **Two kinds of reader, one path after them.** A Modbus reader and an HTTP JSON reader (`collector/http_json.py`) both produce the same readings; everything behind them does not know the difference.
+- A Modbus tag is read with its own request (grouped reads are planned). An HTTP device is asked once per poll, so all its tags belong to the same moment.
 - A value is decoded from raw registers, scaled (`raw * scale + offset`), and graded against its engineering range.
 - A failed read or an unreachable device gives `comm_fail` with a `null` value. A failure is never reported as zero.
 - **Deadband and heartbeat.** A tag is published when it first appears, when its quality changes, when it moves more than its deadband from the *last published* value, or when the heartbeat interval passes. The heartbeat lets a consumer tell "no change" from "the collector is gone".

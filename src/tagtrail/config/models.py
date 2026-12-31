@@ -4,11 +4,28 @@ from __future__ import annotations
 
 from enum import Enum
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # Lower-case letters, digits, underscore and hyphen; starts with a letter.
 NAME_PATTERN = r"^[a-z][a-z0-9_-]{0,63}$"
+
+# Object keys joined by dots, with list positions in brackets: emeters[0].power
+JSON_PATH_PATTERN = r"^([^.\[\]\s]+|\[[0-9]+\])(\[[0-9]+\]|\.[^.\[\]\s]+)*$"
+
+# Settings that mean nothing to an http_json device. Setting one is a mistake, not a detail.
+_MODBUS_DEVICE_KEYS = {
+    "host",
+    "port",
+    "serial_port",
+    "baudrate",
+    "parity",
+    "stopbits",
+    "unit_id",
+}
+_MODBUS_TAG_KEYS = {"address", "register_type", "data_type", "word_order"}
+_JSON_TAG_KEYS = {"path", "valid_path"}
 
 
 class DataType(str, Enum):
@@ -42,10 +59,12 @@ class _Strict(BaseModel):
 
 class TagConfig(_Strict):
     name: str = Field(pattern=NAME_PATTERN)
-    address: int = Field(ge=0, le=65535)
+    address: int | None = Field(None, ge=0, le=65535)  # Modbus only, required there
     register_type: RegisterType = RegisterType.HOLDING
     data_type: DataType = DataType.UINT16
     word_order: WordOrder = WordOrder.BIG
+    path: str | None = Field(None, pattern=JSON_PATH_PATTERN)  # http_json only, required there
+    valid_path: str | None = Field(None, pattern=JSON_PATH_PATTERN)
     scale: float = 1.0
     offset: float = 0.0
     unit: str = ""
@@ -60,14 +79,15 @@ class TagConfig(_Strict):
             raise ValueError("scale must not be 0")
         if self.eng_min is not None and self.eng_max is not None and self.eng_min >= self.eng_max:
             raise ValueError("eng_min must be less than eng_max")
-        if self.address + self.data_type.words > 65536:
+        if self.address is not None and self.address + self.data_type.words > 65536:
             raise ValueError("address range runs past 65535")
         return self
 
 
 class DeviceConfig(_Strict):
     id: str = Field(pattern=NAME_PATTERN)
-    protocol: Literal["modbus_tcp", "modbus_rtu"]
+    protocol: Literal["modbus_tcp", "modbus_rtu", "http_json"]
+    url: str | None = None  # http_json only
     host: str | None = None
     port: int = Field(502, ge=1, le=65535)
     serial_port: str | None = None
@@ -87,11 +107,49 @@ class DeviceConfig(_Strict):
             raise ValueError("host is required for modbus_tcp")
         if self.protocol == "modbus_rtu" and not self.serial_port:
             raise ValueError("serial_port is required for modbus_rtu")
+        if self.protocol == "http_json":
+            _check_url(self.url)
+            _reject_keys("http_json", self, _MODBUS_DEVICE_KEYS)
+        else:
+            _reject_keys(self.protocol, self, {"url"})
+        for tag in self.tags:
+            if self.protocol == "http_json":
+                if tag.path is None:
+                    raise ValueError(f"tag {tag.name}: path is required for http_json")
+                _reject_keys(f"tag {tag.name}: http_json", tag, _MODBUS_TAG_KEYS)
+            else:
+                if tag.address is None:
+                    raise ValueError(f"tag {tag.name}: address is required for {self.protocol}")
+                _reject_keys(f"tag {tag.name}: {self.protocol}", tag, _JSON_TAG_KEYS)
         names = [t.name for t in self.tags]
         duplicates = sorted({n for n in names if names.count(n) > 1})
         if duplicates:
             raise ValueError(f"duplicate tag names: {', '.join(duplicates)}")
         return self
+
+
+def _reject_keys(where: str, model: BaseModel, keys: set[str]) -> None:
+    unused = sorted(keys & model.model_fields_set)
+    if unused:
+        raise ValueError(f"{where} does not use: {', '.join(unused)}")
+
+
+def _check_url(url: str | None) -> None:
+    """The messages never repeat the URL: a rejected one may hold a password."""
+    if not url:
+        raise ValueError("url is required for http_json")
+    try:
+        parts = urlsplit(url)
+        valid = parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
+    except ValueError:  # e.g. a port that is not a number
+        valid = False
+    if not valid or not url.isascii() or not url.isprintable() or " " in url:
+        raise ValueError("url must look like http://192.0.2.20/status")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("url must not contain a user name or password")
+    if "?" in url or "#" in url:
+        # Many devices take commands in GET parameters (for example ?turn=on).
+        raise ValueError("url must not contain '?' or '#': tagtrail only reads")
 
 
 class MqttConfig(_Strict):

@@ -21,6 +21,7 @@ All notable changes are listed here. The topic, payload and config formats are d
 - Grafana dashboard "tagtrail overview", loaded from `grafana/provisioning/`: latest values with status (including stale), events, quality, one trend per tag, buffer counters.
 - The ingest service also stores the collector's buffer reports (InfluxDB measurement `buffer`). No topic or payload change.
 - Optional `INFLUXDB_READ_TOKEN`: a read-only InfluxDB token for Grafana. Without it Grafana uses `INFLUXDB_TOKEN`, as before.
+- HTTP JSON devices: `protocol: http_json` with `url`, and `path` and `valid_path` for each tag. New example `config/tags.http-json.example.yaml`. Existing config files stay valid; no topic, payload or dependency change.
 - Apache-2.0 licence (`LICENSE`, `NOTICE`).
 - Raspberry Pi production stack (`deploy/`) with an authenticated broker, started by hand with Docker Compose (draft). No deployment pipeline.
 

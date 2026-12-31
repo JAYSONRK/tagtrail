@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tagtrail"
 version = "0.0.1"
-description = "Industrial sensor data logger: Modbus devices to MQTT to time-series storage."
+description = "Industrial sensor data logger: Modbus and HTTP JSON devices to MQTT to time-series storage."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]

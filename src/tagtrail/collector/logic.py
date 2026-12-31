@@ -89,6 +89,11 @@ def make_reading(tag: TagConfig, registers: Sequence[int]) -> Reading:
         raw = decode_registers(registers, tag.data_type, tag.word_order)
     except ValueError:
         return comm_fail_reading(tag)
+    return grade_value(tag, raw)
+
+
+def grade_value(tag: TagConfig, raw: float) -> Reading:
+    """Scale and grade a number, wherever it came from."""
     value = scale_value(raw, tag.scale, tag.offset)
     quality = assess_quality(value, tag.eng_min, tag.eng_max)
     return Reading(
