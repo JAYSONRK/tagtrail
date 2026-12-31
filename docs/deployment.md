@@ -10,9 +10,16 @@ stack was run on a Raspberry Pi 5 (arm64, Debian 12, Docker 28.3.2, Compose 2.38
   unchanged tags out of the messages, and the buffer showed 0 queued, 0 dropped and 0 refused.
 - Not proven: readings from a real Modbus device, and a long run.
 
-The version with the ingest service, InfluxDB storage and Mosquitto 2.1 has run on amd64 in a sandbox, with the
-simulator, and all its services came up healthy on the Raspberry Pi 5 on 2026-12-28. The dashboard has been tested in
-a sandbox only.
+The version with the ingest service, InfluxDB storage and Mosquitto 2.1 runs on the same Raspberry Pi 5 since
+2026-12-28, and the dashboard since 2026-12-31. What the first long run showed, and what it did not:
+
+- The log of 24 hours (30 to 31 December 2026) shows no crash of the stack. The ingest service stored messages all the
+  time, rejected none, and saw no repeated event.
+- For most or all of that time the simulated device was **missing**: the collector could not find it from the first
+  minutes of the log on. So this shows that the stack keeps running, and keeps reporting `comm_fail`, while a device is
+  unreachable. It does not show 24 hours of good readings.
+- With the simulator back, the dashboard on the Pi shows all six demo tags with quality `good`.
+- Still not proven: a long run with a device that answers, a real Modbus device, and a power cut.
 
 ## Supported hosts
 
@@ -166,13 +173,12 @@ that by the `quality` of the readings and the buffer counters.
 
 This tests the whole path (Modbus, collector, broker) without hardware. The simulator is part of the collector image.
 
-1. Add this service to `deploy/docker-compose.yml`, under `services:`. It is for testing only:
+1. Create the file `deploy/docker-compose.override.yml` with this content. Docker Compose reads it together with
+   `docker-compose.yml`, and Git ignores it, so it survives an update and never blocks `git pull`:
 
    ```yaml
+   services:
      simulator:
-       build:
-         context: ..
-         dockerfile: Dockerfile
        image: tagtrail-collector:local
        restart: unless-stopped
        command: ["python", "-m", "tagtrail.simulator", "--host", "0.0.0.0", "--port", "5020"]
@@ -201,16 +207,17 @@ This tests the whole path (Modbus, collector, broker) without hardware. The simu
    quality `good`. Not every tag is in every message: a tag is sent when it moves more than its deadband, when its
    quality changes, or when its heartbeat time (`heartbeat_s`) has passed.
 
-When you are done, remove the `simulator` service from the compose file, set the device `host` and `port` to your real
-device, and run:
+When you are done, delete `docker-compose.override.yml`, set the device `host` and `port` to your real device, and run:
 
 ```
 docker compose up -d --remove-orphans
 docker compose restart collector
 ```
 
-`--remove-orphans` removes the simulator container, which is no longer in the file. It does not delete volumes. Take
-the service out before you run `git pull`, because Git can refuse to update a file that has local changes.
+`--remove-orphans` removes the simulator container, which is no longer in any file. It does not delete volumes.
+
+If the simulator is gone but `tags.yaml` still points to it, the collector logs `Name or service not known` and every
+tag becomes `comm_fail`. The rest of the stack looks healthy, so check the dashboard before you start a long run.
 
 ## Update
 
@@ -219,7 +226,15 @@ cd tagtrail
 git pull
 cd deploy
 docker compose up -d --build
+docker compose up -d --force-recreate grafana
 ```
+
+The last command is needed when files in `grafana/provisioning/` changed. Grafana reads its list of dashboard folders
+only when it starts, and Compose does not restart a container just because a mounted file is different. Grafana is away
+for a few seconds; no data is lost.
+
+If you once added the simulator to `docker-compose.yml` itself, take it out before `git pull` (Git can refuse to update
+a file with local changes) and use the override file from "Try it with the simulator" instead.
 
 ### From a version without the ingest service
 
@@ -229,7 +244,8 @@ service had messages waiting there. `.env`, `config/tags.yaml` and `passwd` stay
 
 ### From a version without the dashboard
 
-The same commands. Then create the read-only token (above). The buffer counters start on the day of the update, because
+The same commands, including the one for Grafana: without it the dashboard does not appear. Then create the read-only
+token (above). The buffer counters start on the day of the update, because
 they were not stored before.
 
 ## Roll back
@@ -245,8 +261,8 @@ Go back to the newest version with `git checkout main`.
 
 ## Known limitations
 
-- Run on one real host only (a Raspberry Pi 5, 2026-12-23), with the simulator as the Modbus device. Readings from a
-  real device, a long run and the full stack on amd64 are not proven yet.
+- Run on one real host only (a Raspberry Pi 5), with the simulator as the Modbus device. Readings from a real device and
+  a long run with good readings are not proven yet. On amd64 the full stack has run in a sandbox only.
 - The broker has a password but **no TLS and no access control list**. That is acceptable only because its port
   is not published. Add TLS before publishing it or connecting a device from another machine.
 - The collector's disk buffer lives in the `collector-data` volume. It is bounded, but it adds steady small writes;

@@ -8,7 +8,8 @@
 #   config/tags.yaml     the real site config (device addresses, tags)
 #   mosquitto/passwd     MQTT users (created with mosquitto_passwd)
 #
-# Image tags are pinned by hand and were not checked against Docker Hub when this file was written.
+# Image tags are pinned by hand. This stack runs on a Raspberry Pi 5 (arm64) and was tested on amd64 in a sandbox.
+# For the simulator or other local additions use docker-compose.override.yml (git-ignored), not this file.
 # Nothing is published on the network by default: only Grafana, bound to GRAFANA_BIND (default: this host only).
 
 name: tagtrail-prod

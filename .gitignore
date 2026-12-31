@@ -24,3 +24,4 @@ AI_*.md
 /config/tags.yaml
 /deploy/config/tags.yaml
 **/passwd
+/deploy/docker-compose.override.yml

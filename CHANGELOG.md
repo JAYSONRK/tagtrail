@@ -26,6 +26,7 @@ All notable changes are listed here. The topic, payload and config formats are d
 
 ### Changed
 - Mosquitto 2.0.18 -> 2.1.4 in both Compose files. It now keeps up to 100,000 waiting messages (before: 1,000) and writes each one to disk at once with its SQLite persistence.
+- Deployment docs: results of the first long run on a Raspberry Pi 5 (the stack kept running; the simulated device was missing for most or all of it). Updating now includes recreating Grafana when its files change. The simulator moves to a git-ignored `deploy/docker-compose.override.yml`.
 
 ### Fixed
 - Disk buffer: when a write failed while the readings buffer was full (for example a full disk), the counters reported a dropped reading that was still stored. A failed write now changes nothing except the `refused` counter.
